@@ -2,13 +2,13 @@
 
 ## Unreleased
 
-- Running agent popups keep the cursor hidden while the agent redraws, so it
-  no longer flashes over spinners and lines being drawn. Each burst of output
-  is treated as one frame, whether or not the agent uses synchronized output,
-  and tmux hides the cursor before drawing it. This uses Python 3 when
-  available; without it, the existing direct client is used. The agent's
-  input cursor is restored when the frame finishes, and agents that hide
-  their cursor keep it hidden.
+- Agent popups no longer flash the cursor over spinners and lines being
+  redrawn, nor blink it while an agent is thinking. Each burst of the
+  agent's output reaches the terminal as one synchronized update, whether or
+  not the agent uses synchronized output itself; only frames too big for
+  that are drawn with the cursor hidden. The agent gets one column less than
+  the popup's inside, which this needs. This uses Python 3 when available;
+  without it, the existing direct client is used.
 
 - The picker (`prefix u`) rests while your terminal is in the background:
   with tmux's `focus-events on`, its preview and list stop updating until

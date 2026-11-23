@@ -1180,10 +1180,11 @@ check 'a popup is 90% of the terminal' frame_sized 90 27
 resize 120 40
 check 'a bigger terminal: the popup grows to 90% of it' frame_sized 108 36
 check '... the agent still in it' popup_on claude
-check '... and the size of it' window_sized claude 106 34
+# The agent gets the popup's inside, less the column popup-client.py keeps.
+check '... and the size of it' window_sized claude 105 34
 resize 100 30
 check 'a smaller one: it shrinks back to 90%' frame_sized 90 27
-check '... and so does the agent' window_sized claude 88 25
+check '... and so does the agent' window_sized claude 87 25
 printf '#resize 34 110\n#resize 37 115\n' >&3
 resize 120 40
 check 'resized in steps, as by dragging: 90% of where it ends' frame_sized 108 36

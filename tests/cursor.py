@@ -23,47 +23,55 @@ BEGIN, END = b"\x1b[?2026h", b"\x1b[?2026l"
 
 
 class FramesTest(unittest.TestCase):
-    def test_frame_hides_first_and_ends_with_the_clients_cursor(self):
+    def test_clients_cursor_changes_are_recorded_not_passed_on(self):
         frames = relay.CursorFrames()
-        self.assertEqual(frames.feed(b"\x1b[8;20Hpaint"), HIDE + b"\x1b[8;20Hpaint")
-        self.assertEqual(frames.feed(b"\x1b[2;3H"), b"\x1b[2;3H")
-        self.assertEqual(frames.end(), SHOW)
-        self.assertEqual(frames.feed(b"next"), HIDE + b"next")
-
-    def test_clients_own_cursor_changes_wait_for_the_end(self):
-        frames = relay.CursorFrames()
-        # Shown and hidden mid-frame: the popup must not see it at all.
-        self.assertEqual(frames.feed(b"a" + SHOW + b"b" + HIDE), HIDE + b"ab")
-        self.assertEqual(frames.end(), b"")
-        # Left hidden: later frames need no hide of their own.
-        self.assertEqual(frames.feed(b"work"), b"work")
-        self.assertEqual(frames.end(), b"")
-        self.assertEqual(frames.feed(SHOW), b"")
-        self.assertEqual(frames.end(), SHOW)
+        self.assertEqual(frames.feed(b"a" + HIDE + b"b"), b"ab")
+        self.assertFalse(frames.visible)
+        self.assertEqual(frames.feed(SHOW + b"c"), b"c")
+        self.assertTrue(frames.visible)
 
     def test_every_byte_boundary(self):
-        data = (BEGIN + HIDE + b"\x1b[1;1Hpaint" + SHOW + b"\x1b[2;3H" + END)
-        expected = HIDE + BEGIN + b"\x1b[1;1Hpaint\x1b[2;3H" + END + SHOW
+        data = BEGIN + HIDE + b"\x1b[1;1Hpaint" + SHOW + b"\x1b[2;3H" + END + HIDE
+        expected = BEGIN + b"\x1b[1;1Hpaint\x1b[2;3H" + END
         for offset in range(len(data) + 1):
             frames = relay.CursorFrames()
-            self.assertEqual(frames.feed(data[:offset]) + frames.feed(data[offset:]) +
-                             frames.end(), expected, offset)
+            self.assertEqual(frames.feed(data[:offset]) + frames.feed(data[offset:]),
+                             expected, offset)
+            self.assertFalse(frames.visible)
         frames = relay.CursorFrames()
-        self.assertEqual(b"".join(frames.feed(bytes([b])) for b in data) + frames.end(),
-                         expected)
+        self.assertEqual(b"".join(frames.feed(bytes([b])) for b in data), expected)
 
-    def test_incomplete_sequence_keeps_the_cursor_hidden(self):
+    def test_incomplete_sequence_is_held(self):
         frames = relay.CursorFrames()
-        self.assertEqual(frames.feed(b"ab\x1b[?2"), HIDE + b"ab")
-        self.assertEqual(frames.end(), b"")
-        self.assertEqual(frames.feed(b"5h"), b"")
-        self.assertEqual(frames.end(), SHOW)
+        self.assertEqual(frames.feed(b"ab\x1b[?2"), b"ab")
+        self.assertTrue(frames.pending)
+        self.assertEqual(frames.feed(b"5l"), b"")
+        self.assertFalse(frames.visible)
 
     def test_unrelated_sequences_and_utf8_pass_unchanged(self):
         data = "\x1b[38;2;1;2;3mhello 日本語\x1b]11;?\x1b\\\x1b[?1006h\x1b[?2004l".encode()
         frames = relay.CursorFrames()
-        self.assertEqual(b"".join(frames.feed(bytes([b])) for b in data) + frames.end(),
-                         HIDE + data + SHOW)
+        self.assertEqual(b"".join(frames.feed(bytes([b])) for b in data), data)
+
+
+class PiecesTest(unittest.TestCase):
+    def test_small_frames_stay_whole(self):
+        data = b"\x1b[1;1Hspinner\x1b[3;9H"
+        self.assertEqual(relay.pieces(data), [data])
+
+    def test_big_frames_split_before_sequences(self):
+        data = b"".join(b"\x1b[%d;1H\x1b[33m%s\x1b[m" % (row, "日本語 ".encode() * 20)
+                        for row in range(1, 30))
+        parts = relay.pieces(data, 500)
+        self.assertEqual(b"".join(parts), data)
+        self.assertGreater(len(parts), 1)
+        for part in parts:
+            self.assertLessEqual(len(part), 500)
+            self.assertTrue(part.startswith(b"\x1b["))
+
+    def test_dcs_strings_are_not_split(self):
+        data = b"\x1bPtmux;" + b"\x1b\x1b[1mx" * 300 + b"\x1b\\"
+        self.assertEqual(relay.pieces(data, 100), [data])
 
 
 class RepliesTest(unittest.TestCase):
@@ -72,6 +80,9 @@ class RepliesTest(unittest.TestCase):
         replies.awaiting = 1
         self.assertEqual(replies.feed(b"a\x1b[12;40Rb\x1b[3;4R"), b"ab\x1b[3;4R")
         self.assertEqual(replies.awaiting, 0)
+
+    def test_window_size_replies_leave_the_relays_column_out(self):
+        self.assertEqual(relay.Replies().feed(b"a\x1b[8;26;96tb"), b"a\x1b[8;26;95tb")
 
     def test_keys_that_look_like_replies_pass_when_none_is_awaited(self):
         self.assertEqual(relay.Replies().feed(b"\x1b[1;2R"), b"\x1b[1;2R")  # S-F3
@@ -86,18 +97,23 @@ class RepliesTest(unittest.TestCase):
         self.assertEqual(replies.feed(b""), b"\x1b")  # released after the wait
 
 
-# Redraws big frames without synchronized output, the cursor parked at its
-# input, and logs the keys it gets while drawing.
+# Redraws <rows> lines a frame without synchronized output, the cursor
+# parked at its input, and logs the keys it gets while drawing.
 AGENT = r"""
-import os, select, sys, time, tty
+import os, select, signal, sys, time, tty
 tty.setraw(0)
-log = open(sys.argv[1], "wb", buffering=0)
+log, rows = open(sys.argv[1], "wb", buffering=0), int(sys.argv[2])
+
+def ready(*_):  # redrawn when resized, as agents do
+    os.write(1, b"\x1b[2J\x1b[20;3HREADY\x1b[20;9H\x1b[?25h")
+
+signal.signal(signal.SIGWINCH, ready)
 
 def keys():
     while select.select([0], [], [], 0)[0]:
         log.write(os.read(0, 1024))
 
-os.write(1, b"\x1b[2J\x1b[20;3HREADY\x1b[20;9H\x1b[?25h")
+ready()
 assert os.read(0, 1) == b"g"
 end = time.monotonic() + 1.5
 frame = 0
@@ -105,7 +121,7 @@ while time.monotonic() < end:
     frame += 1
     out = [b"\x1b[?25l" if frame % 2 else b""]  # some agents hide it, some don't
     out += [b"\x1b[%d;1H\x1b[3%dm%s\x1b[m\x1b[K" % (row, (row + frame) % 7 + 1,
-            b"line %d frame %d " % (row, frame) * 5) for row in range(2, 18)]
+            b"line %d frame %d " % (row, frame) * 5) for row in range(2, 2 + rows)]
     out.append(b"\x1b[20;9H\x1b[?25h")
     os.write(1, b"".join(out))
     time.sleep(0.02)
@@ -119,9 +135,24 @@ os.read(0, 1)
 
 class PopupTest(unittest.TestCase):
     """An agent in its own session, shown through a nested client in a
-    popup, as the plugin does."""
+    popup, as the plugin does, on a terminal with synchronized output (like
+    Ghostty or kitty) that draws whatever tmux has sent outside it."""
 
-    def test_cursor_stays_put_while_an_agent_redraws(self):
+    def test_small_frames_never_show_the_cursor_elsewhere_or_blink(self):
+        strays, hidden = self.watch(rows=3)
+        self.assertLessEqual(len(strays), 2, "cursor shown away from the input: %s"
+                             % strays[:10])
+        # Hiding the cursor for a frame shows as a blink at the input.
+        self.assertLessEqual(hidden, 3, "cursor blinked off %d times" % hidden)
+
+    def test_big_frames_never_show_the_cursor_elsewhere(self):
+        strays, _ = self.watch(rows=16)  # several pty reads a frame
+        self.assertLessEqual(len(strays), 2, "cursor shown away from the input: %s"
+                             % strays[:10])
+
+    def watch(self, rows):
+        """Run the agent, typing while it draws. Return where the terminal
+        showed the cursor away from the input, and how often it hid it."""
         import pyte
         from pty_client import Screen
         import fcntl
@@ -145,12 +176,10 @@ class PopupTest(unittest.TestCase):
                               % shlex.quote(sock))
             attach.chmod(0o755)
             run("-f", "/dev/null", "new-session", "-d", "-s", "main", "-x", "100", "-y", "30")
-            # A terminal with synchronized output, like Ghostty or kitty:
-            # what tmux brackets is drawn at once.
             run("set", "-g", "status", "off", ";",
                 "set", "-as", "terminal-features", "xterm*:sync")
-            run("new-session", "-d", "-s", "agent", "-x", "96", "-y", "26",
-                shlex.join([sys.executable, str(agent), str(log)]))
+            run("new-session", "-d", "-s", "agent",
+                shlex.join([sys.executable, str(agent), str(log), str(rows)]))
             child = master = popup = None
             try:
                 child, master = pty.fork()
@@ -160,7 +189,7 @@ class PopupTest(unittest.TestCase):
                 screen = Screen(100, 30)
                 stream = pyte.ByteStream(screen)
                 syncing = False
-                seen = []  # the cursor whenever the terminal may show it
+                seen = []  # the cursor whenever the terminal may draw it
 
                 def pump(timeout):
                     nonlocal syncing
@@ -205,15 +234,12 @@ class PopupTest(unittest.TestCase):
                     until(lambda: len(seen) > seen_so_far + 10)
                 until(lambda: shown("DONE") and not screen.cursor.hidden)
                 self.assertEqual((screen.cursor.y, screen.cursor.x), rest)
-                strays = [(y, x) for hidden, y, x in seen if not hidden and (y, x) != rest]
-                # A frame split by a stall can show one; without the relay
-                # there are dozens.
-                self.assertLessEqual(len(strays), 2, "cursor shown away from the input: %s"
-                                     % strays[:10])
                 until(lambda: len(log.read_bytes()) >= 5, timeout=3)
                 time.sleep(0.4)  # anything after them, such as a leaked reply
                 self.assertEqual(log.read_bytes(), b"hello", "keys lost or replies leaked")
                 os.write(master, b"q")
+                return ([(y, x) for hidden, y, x in seen if not hidden and (y, x) != rest],
+                        sum(1 for hidden, _, _ in seen if hidden))
             finally:
                 subprocess.run(tmux + ["kill-server"], env=env, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)

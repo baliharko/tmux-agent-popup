@@ -333,10 +333,12 @@ The same `_cmd` and `_label` options override the built-in agents.
 
 tmux draws a popup's output as it arrives, with the cursor showing, and
 ignores synchronized output inside popups, including in tmux 3.8. With
-Python 3 available, the plugin passes each burst of the agent's output on as
-one frame: it has tmux hide the cursor first, then restores the cursor the
-agent asked for. Close and reopen an existing popup after updating to use
-the fix; the agent keeps running.
+Python 3 available, the plugin passes each burst of the agent's output on so
+that tmux draws it as one synchronized update, which your terminal shows all
+at once (Ghostty, kitty, WezTerm, iTerm2 and others support this). For that,
+the agent gets one column less than the inside of the popup. Close and
+reopen an existing popup after updating to use the fix; the agent keeps
+running.
 
 ### Bright popup backgrounds after a terminal or tmux update
 
