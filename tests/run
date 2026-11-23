@@ -506,16 +506,21 @@ check 'n in the menu starts another session of the highlighted agent' sessions_n
 check '... in a popup titled with its number' screen_has "$L Claude Code #2 $R"
 check '... named like the first, with its number after it' \
   [ "$(t list-sessions -F '#S' | grep -c '^agent-claude-my_proj_x_nvim-[0-9a-f]*-2$')" -eq 1 ]
+# The title shows before the popup's client attaches; until it has, no_popup
+# would pass at once, and prefix a would reach the popup only later.
+wait_for popup_on claude
 press '\x02a'
 wait_for no_popup
 press '\x02a'
 check 'prefix a reopens the session used last' screen_has "$L Claude Code #2 $R"
+wait_for popup_on claude
 press '\x02a'
 wait_for no_popup
 open_menu
 press '1'
 check '... and so does picking the agent in the menu' screen_has "$L Claude Code #2 $R"
 check '... starting no other' sessions_named claude 2
+wait_for popup_on claude
 press '\x02a'
 wait_for no_popup
 if command -v fzf >/dev/null 2>&1; then
@@ -625,6 +630,7 @@ if command -v fzf >/dev/null 2>&1; then
   sleep 0.3
   press '\r'
   check '... and opens it in a popup titled with both' screen_has "$L Copilot · gpt-oss:20b $R"
+  wait_for popup_on 'copilot+local'
   press '\x02a'
   wait_for no_popup
 fi
@@ -649,6 +655,7 @@ check 'n on it asks for a model' screen_has "$L Copilot · model $R"
 press '1'
 check '... and starts another session' sessions_named 'copilot+local' 2
 check '... titled with the model and its number' screen_has "$L Copilot · gpt-oss:20b #2 $R"
+wait_for popup_on 'copilot+local'
 press '\x02a'
 wait_for no_popup
 t kill-session -t "=$(t list-sessions -F '#S' | grep '^agent-copilot+local-.*-2$')"
