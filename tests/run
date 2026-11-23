@@ -231,7 +231,12 @@ menu_up() {
   snap && grep -qF "$L Agents $R" "$TMP/snap" && grep -qF '(1)' "$TMP/snap" &&
     ! grep -qF 'ctrl-x: kill' "$TMP/snap"
 }
-no_popup() { ! t list-clients -F '#{client_session}' | grep -q '^agent-'; }
+# no_popup: no agent is shown, and the popups' relays (popup-client.py) have
+# exited: a popup stays up, taking keys, until its relay has.
+no_popup() {
+  ! t list-clients -F '#{client_session}' | grep -q '^agent-' &&
+    ! pgrep -f "$PLUGIN/scripts/popup-client.py" >/dev/null
+}
 main_attached() { t list-clients -F '#{client_session}' | grep -qx main; }
 sessions_named() { [ "$(t list-sessions -F '#S' | grep -c "^agent-$1-")" -eq "$2" ]; }
 # opt_is <agent> <option> <value> [-w]

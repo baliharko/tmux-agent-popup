@@ -227,11 +227,11 @@ class PopupTest(unittest.TestCase):
                 rest = (screen.cursor.y, screen.cursor.x)
                 seen.clear()
                 os.write(master, b"g")
-                for key in b"hello":
-                    until(lambda: len(seen) > 10)
+                for key in b"hello":  # typed while it draws, however slowly
+                    end = time.monotonic() + 0.1
+                    while time.monotonic() < end:
+                        pump(0.01)
                     os.write(master, bytes([key]))
-                    seen_so_far = len(seen)
-                    until(lambda: len(seen) > seen_so_far + 10)
                 until(lambda: shown("DONE") and not screen.cursor.hidden)
                 self.assertEqual((screen.cursor.y, screen.cursor.x), rest)
                 until(lambda: len(log.read_bytes()) >= 5, timeout=3)
