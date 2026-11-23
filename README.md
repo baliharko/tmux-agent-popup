@@ -331,11 +331,12 @@ The same `_cmd` and `_label` options override the built-in agents.
 
 ### Cursor flashes while an agent is drawing
 
-With Python 3 available, the plugin keeps the cursor hidden while the
-popup's tmux client paints a synchronized frame, then restores the cursor
-state requested by the agent. This works around tmux ignoring synchronized
-output boundaries inside popups, including in tmux 3.8. Close and reopen
-an existing popup after updating to use the fix; the agent keeps running.
+tmux draws a popup's output as it arrives, with the cursor showing, and
+ignores synchronized output inside popups, including in tmux 3.8. With
+Python 3 available, the plugin passes each burst of the agent's output on as
+one frame: it has tmux hide the cursor first, then restores the cursor the
+agent asked for. Close and reopen an existing popup after updating to use
+the fix; the agent keeps running.
 
 ### Bright popup backgrounds after a terminal or tmux update
 

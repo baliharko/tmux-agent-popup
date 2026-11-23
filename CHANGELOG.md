@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- Running agent popups keep the cursor hidden during redraw frames, avoiding
-  flashes at intermediate drawing positions. This uses Python 3 when
+- Running agent popups keep the cursor hidden while the agent redraws, so it
+  no longer flashes over spinners and lines being drawn. Each burst of output
+  is treated as one frame, whether or not the agent uses synchronized output,
+  and tmux hides the cursor before drawing it. This uses Python 3 when
   available; without it, the existing direct client is used. The agent's
   input cursor is restored when the frame finishes, and agents that hide
   their cursor keep it hidden.

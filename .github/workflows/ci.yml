@@ -14,7 +14,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        run: shellcheck -x agent-popup.tmux scripts/* tests/run
+        # scripts/popup-client.py is Python, not shell.
+        run: shellcheck -x agent-popup.tmux $(find scripts -maxdepth 1 -type f ! -name '*.py') tests/run
 
   test:
     strategy:
@@ -43,3 +44,5 @@ jobs:
         run: python tests/performance.py
       - name: End-to-end tests
         run: PYTHON=python tests/run
+      - name: Cursor tests
+        run: python tests/cursor.py

@@ -519,12 +519,14 @@ show_menu() {
 # through the environment, so the install path needs no quoting for whatever
 # shell runs it.
 show_agent_popup() {
-  local attach="$(dirname "${BASH_SOURCE[0]}")/attach-agent" command
+  local attach command
+  attach="$(dirname "${BASH_SOURCE[0]}")/attach-agent"
+  # shellcheck disable=SC2016 # expanded by the popup's shell
   command='exec "$AGENT_POPUP_ATTACH"'
   if command -v python3 >/dev/null 2>&1; then
+    # shellcheck disable=SC2016
     command='exec python3 "${AGENT_POPUP_ATTACH%/*}/popup-client.py" "$AGENT_POPUP_ATTACH"'
   fi
-  # shellcheck disable=SC2016 # expanded by the popup's shell
   show_popup "$1" "$3" -e "AGENT_POPUP_ATTACH=$attach" \
     -e "AGENT_POPUP_SESSION=$2" -e "AGENT_POPUP_HOST=$1" -E "$command"
 }
