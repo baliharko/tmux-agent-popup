@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# An attachment owns a hook and a pair of routing options. Compare its
+# captured identity atomically before deleting options: a tty may be reused.
+set -u
+session="${1:-}" client="${2:-}" record="${3:-}" scope="${4:-}" index="${5:-}"
+case "$session" in '' | *[!0-9]*) exit 0 ;; esac
+session="\$$session"
+case "$client" in /dev/*) ;; *) exit 0 ;; esac
+pid="${record%%:*}"
+case "$pid" in '' | *[!0-9]*) exit 0 ;; esac
+case "$record" in "$pid":*) ;; *) exit 0 ;; esac
+case "${record#*:}" in *[!0-9]*) exit 0 ;; esac
+case "$index" in '' | *[!0-9]*) exit 0 ;; esac
+case "$scope" in global | session) ;; *) exit 0 ;; esac
+note="@agent_popup_relay_$client"
+tmux if-shell -F -t "$session" "#{==:#{$note},$record}" \
+  "set-option -u -t '$session' '$note' ; set-option -u -t '$session' '@agent_popup_host_$client'" 2>/dev/null || :
+# Also remove global hooks when the session has already been destroyed.
+if [ "$scope" = global ]; then
+  tmux set-hook -gu "client-detached[$index]" 2>/dev/null || :
+else
+  tmux set-hook -u -t "$session" "client-detached[$index]" 2>/dev/null || :
+fi

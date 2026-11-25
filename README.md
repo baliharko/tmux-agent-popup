@@ -371,9 +371,26 @@ agents. They need pyte, and fzf for the picker tests (skipped without it):
 
 ```sh
 python3 -m pip install pyte
-tests/run
-python3 tests/cursor.py
+# Install shellcheck, tmux, and fzf through your package manager.
+tests/check
 ```
+
+The check command includes shell lint, performance, attachment lifecycle,
+end-to-end, and cursor tests. Set `PYTHON=/path/to/python` to use a virtual
+environment. Lifecycle checks use real PTYs and private servers; they verify
+that closing a popup removes its routing metadata and detach hook without
+stopping the agent or disturbing another client.
+
+### Reviewing and installing changes
+
+Develop and test in a separate checkout or worktree. TPM's installed copy
+(usually `~/.config/tmux/plugins/tmux-agent-popup`) is a different repository;
+changes in a development checkout do not update it automatically. Record the
+installed revision before updating, adopt only the reviewed revision, then
+reload the tmux config and close/reopen existing popups. To roll back, restore
+the recorded revision in the installed checkout and reload/reopen again.
+Existing popups opened before the cleanup change gain detach cleanup when
+reopened with the updated plugin.
 
 ## License
 

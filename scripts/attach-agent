@@ -10,6 +10,28 @@
 #   AGENT_POPUP_SESSION  the agent's session
 #   AGENT_POPUP_HOST     the client the popup is shown on
 terminal="$(tty)"
+# Add to the session's own hooks if it has any, otherwise to the inherited
+# global hooks. Creating a session-local array would hide the global ones.
+# Capture identity at attachment: the PID is unavailable after detachment.
+session="$(tmux display-message -p -t "=$AGENT_POPUP_SESSION:" '#{session_id}')" || exit
+hooks="$(tmux show-hooks -t "$session")"
+scope=session
+case "$hooks" in
+*'client-detached['*) ;;
+*) scope=global; hooks="$(tmux show-hooks -g client-detached)" ;;
+esac
+index=$$
+while printf '%s\n' "$hooks" | grep -q "^client-detached\[$index\]"; do
+  index=$((index + 1))
+done
+# Pass the numeric session ID so neither tmux nor the shell expands its $.
+hook="if-shell -F '#{==:#{hook_client},$terminal}' { run-shell -b \"#{q:@agent_popup_dir}/scripts/cleanup-client '${session#\$}' '$terminal' '$$:${AGENT_POPUP_RELAY:-}' '$scope' '$index'\" }"
+if [ "$scope" = global ]; then
+  set -- set-hook -g "client-detached[$index]" "$hook"
+else
+  set -- set-hook -t "$session" "client-detached[$index]" "$hook"
+fi
+# Register the hook only after attach succeeds, in the same command queue.
 exec tmux -T sync set-option -t "=$AGENT_POPUP_SESSION:" "@agent_popup_host_$terminal" "$AGENT_POPUP_HOST" \; \
   set-option -t "=$AGENT_POPUP_SESSION:" "@agent_popup_relay_$terminal" "$$:${AGENT_POPUP_RELAY:-}" \; \
-  attach-session -t "=$AGENT_POPUP_SESSION"
+  attach-session -t "=$AGENT_POPUP_SESSION" \; "$@"
