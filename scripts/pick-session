@@ -107,7 +107,8 @@ fi
 # every second.
 #
 # --tick: what fzf does each second (its every(1) binding below). In view:
-# reload the list. Away: skip the reload, or close the picker. The preview
+# refresh working lists each tick and back off unchanged idle lists. Away:
+# skip the reload, or close the picker. The preview
 # worker checks focus independently. AGENT_POPUP_AWAY
 # is a file counting the seconds away, a tick at a time.
 if [ "${1:-}" = --tick ]; then
@@ -124,15 +125,43 @@ if [ "${1:-}" = --tick ]; then
     fi
     exit 0
   fi
-  [ ! -f "${AGENT_POPUP_AWAY:-}" ] || rm -f "$AGENT_POPUP_AWAY"
+  # Resume immediately after focus returns, even during idle backoff.
+  if [ -f "${AGENT_POPUP_AWAY:-}" ]; then
+    rm -f "$AGENT_POPUP_AWAY" "$AGENT_POPUP_CACHE/refresh"
+  fi
+  interval=1 remaining=0
+  if [ -f "$AGENT_POPUP_CACHE/refresh" ]; then
+    read -r interval remaining <"$AGENT_POPUP_CACHE/refresh" || :
+  fi
+  if [ "$remaining" -gt 0 ]; then
+    printf '%s %s\n' "$interval" "$((remaining - 1))" >"$AGENT_POPUP_CACHE/refresh"
+    printf ignore
+    exit 0
+  fi
   # Reloading identical rows restarts even a streaming preview in fzf.
   # Compare first, so an idle selection keeps its worker and backoff.
   rows="$("$AGENT_POPUP_PICKER" --list)"
   previous=''
   if [ -f "$AGENT_POPUP_CACHE/rows" ]; then
     IFS= read -r -d '' previous <"$AGENT_POPUP_CACHE/rows" || :
-    if [ "$rows" = "$previous" ]; then printf ignore; exit 0; fi
+    if [ "$rows" = "$previous" ]; then
+      # Working agents keep the one-second cadence; idle lists back off.
+      case "$rows" in
+      *' working'*) interval=1 ;;
+      *)
+        maximum="${AGENT_POPUP_INTERVAL:-3}"
+        case "$maximum" in '' | *[!0-9]* | 0) maximum=3 ;; esac
+        [ "$maximum" -le 60 ] || maximum=60
+        [ "$interval" -ge "$maximum" ] || interval=$((interval + 1))
+        ;;
+      esac
+      printf '%s %s\n' "$interval" "$((interval - 1))" >"$AGENT_POPUP_CACHE/refresh"
+      printf ignore
+      exit 0
+    fi
   fi
+  # Allow one unchanged tick before backing off, keeping brief changes snappy.
+  printf '0 0\n' >"$AGENT_POPUP_CACHE/refresh"
   printf '%s' "$rows" >"$AGENT_POPUP_CACHE/rows"
   # shellcheck disable=SC2016 # expanded by fzf's shell
   printf '%s' 'reload-sync(cat "$AGENT_POPUP_CACHE/rows")'
@@ -276,7 +305,8 @@ claude_states() {
 }
 
 # agent_state <screen> <tty> <bell>
-# working, waiting (needs you) or idle. Claude Code's own status wins where
+# Sets STATE to working, waiting (needs you) or idle, without forking per row.
+# Claude Code's own status wins where
 # there is one. Otherwise what its screen says (<screen>, from
 # hydrate_records), or waiting if it rang the bell since you last looked.
 agent_state() {
@@ -288,15 +318,15 @@ agent_state() {
     ;;
   esac
   case "$status" in
-  busy) echo working ;;
-  waiting | idle) echo "$status" ;;
+  busy) STATE=working ;;
+  waiting | idle) STATE="$status" ;;
   *)
     if [ "$1" != idle ]; then
-      echo "$1"
+      STATE="$1"
     elif [ "$3" = 1 ]; then
-      echo waiting
+      STATE=waiting
     else
-      echo idle
+      STATE=idle
     fi
     ;;
   esac
@@ -414,7 +444,8 @@ list_rows() {
   done <<<"$RECORDS"
   printf '%s\n' "$RECORDS" |
     while IFS=$'\037' read -r order recency kind target pid agent label model number screen tty bell note dir; do
-      case "$(agent_state "$screen" "$tty" "$bell")" in
+      agent_state "$screen" "$tty" "$bell"
+      case "$STATE" in
       working) status=$'\033[33m●\033[0m working' ;;
       waiting) status=$'\033[1;31m●\033[0m \033[1mwaiting\033[0m' ;;
       *) status=$'\033[32m●\033[0m idle   ' ;;
@@ -451,7 +482,8 @@ status_line() {
   load_records
   [ -n "$RECORDS" ] || return 0
   while IFS=$'\037' read -r _ _ _ _ _ _ _ _ _ screen tty bell _; do
-    case "$(agent_state "$screen" "$tty" "$bell")" in
+    agent_state "$screen" "$tty" "$bell"
+    case "$STATE" in
     waiting) waiting=$((waiting + 1)) ;;
     working) working=$((working + 1)) ;;
     *) idle=$((idle + 1)) ;;
@@ -560,8 +592,8 @@ fi
 if fzf_at_least 0 36; then
   opts+=(--no-scrollbar)
 fi
-# Reload the list (statuses) every second while the terminal is in view
-# (--tick). The preview worker follows output independently. Without fzf's
+# Tick each second while the terminal is in view; --tick backs off idle
+# lists. The preview worker follows output independently. Without fzf's
 # timer, each finished load
 # starts the next reload after a pause instead, which also redraws the
 # preview; fzf then shows its loading spinner through the pause.
@@ -609,6 +641,8 @@ fi
 # terminal is in the background, which it does with focus-events on.
 AGENT_POPUP_CACHE="$(mktemp -d "${TMPDIR:-/tmp}/agent-popup.XXXXXX")"
 AGENT_POPUP_TIMEOUT="$(get_option @agent_popup_picker_timeout 1800)"
+AGENT_POPUP_INTERVAL="$(get_option @agent_popup_picker_interval 3)"
+export AGENT_POPUP_INTERVAL
 case "$AGENT_POPUP_TIMEOUT" in
 '' | *[!0-9]*) AGENT_POPUP_TIMEOUT=1800 ;;
 esac

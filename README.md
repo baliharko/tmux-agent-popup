@@ -105,8 +105,12 @@ Pressed inside an agent popup, it swaps the popup for the picker. With no
 agent running, it brings up the agent menu instead, as `prefix A` does.
 The preview follows changing output up to ten times a second. When the screen
 stays unchanged, it checks once a second and redraws only on a change. A single
-preview worker stays running between frames. The list (and who's working)
-updates every second; discovery of agents started in ordinary panes reuses a
+preview worker stays running between frames. The list updates every second while agents are working. An unchanged idle
+list backs off to once every three seconds (configurable with
+`@agent_popup_picker_interval`, 1–60 seconds; 1 disables backoff). A change
+resets the cadence; returning to a focused terminal refreshes immediately.
+This can delay a newly changed idle status by up to three seconds by default,
+but never slows the live preview. Discovery of agents in ordinary panes reuses a
 process snapshot for up to three seconds. The preview shows the agent as its
 popup does, colours included, and as wide. On fzf versions without a
 timer, previews update once a second instead.
@@ -230,6 +234,7 @@ agent's output.
 set -g @agent_popup_key        'a'        # toggle, after prefix
 set -g @agent_popup_menu_key   'A'        # agent menu, after prefix
 set -g @agent_popup_picker_key 'u'        # session picker, after prefix
+set -g @agent_popup_picker_interval '3'   # maximum idle list refresh interval; 1 keeps one-second updates
 set -g @agent_popup_picker_timeout '1800' # close the picker after this many seconds in the background; 0: never
 set -g @agent_popup_root_key   ''         # toggle without prefix, e.g. 'M-a'
 set -g @agent_popup_width      '90%'
