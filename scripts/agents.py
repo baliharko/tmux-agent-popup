@@ -13,10 +13,11 @@ starts no processes. Which agents run, and their states, come from
 agentstate.py; the scan for hand-started agents and Claude Code's own status
 run on a thread.
 
-  agents.py <client> <origin pane> <window> <session> <slot> [<shown agent>]
+  agents.py      in the list's pane, as prefix u (agent-popup.tmux) or
+                 choose-session start it
 
-<slot> is the placeholder holding the slot: in the window, or, while
-<shown agent> is shown, in that agent's session.
+prefix u notes where it was pressed in the window options
+@agent_popup_picker_client and @agent_popup_picker_pane.
 
 Keys: j/k or down/up move, g/G the ends, l or enter opens, / searches
 (esc back), n starts a new agent (the agent menu), ctrl-x stops the
@@ -60,13 +61,13 @@ class Picker:
         fd = sys.stdin.fileno()
         self.saved_tty = termios.tcgetattr(fd)
         tty.setraw(fd, termios.TCSANOW)
-        self.client, self.origin, self.window, self.wsession, self.slot = argv[:5]
-        self.shown_before = argv[5] if len(argv) > 5 and argv[5] != "-" else ""
-        sock = os.environ["TMUX"].split(",")[0]
+        sock, _, session = os.environ["TMUX"].split(",")
         env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
-        self.c = Control(["-S", sock], self.wsession, env=env)
+        # Attached to the session the picker's window is in ($TMUX names it).
+        self.c = Control(["-S", sock], "$" + session, env=env)
         self.c.ready.wait()
         self.me = os.environ.get("TMUX_PANE", "")
+        self.setup()
         self.lock = threading.Lock()  # agents, hand, claude
         self.agents = []
         self.hand = []          # hand-started agents, from the scan
@@ -83,22 +84,88 @@ class Picker:
         self.dirty = True
         self.activity = None
         self.c.run("refresh-client -B 'act::#{S:#{session_name}=#{window_activity} }'")
-        # The slot's frame, which an agent shown in it takes on: frame styles
-        # are the pane's own.
-        r = self.c.run(f"display-message -p -t {self.slot} "
-                       "'#{pane-border-lines}\t#{pane-border-style}\t#{pane-active-border-style}'")
-        self.frame = r.text.split("\t") if r.text.count("\t") == 2 else None
         # Pausing needs tmux to know when the terminal is in the background.
         r = self.c.run("display-message -p '#{focus-events} #{@agent_popup_picker_timeout}'")
         focus, _, timeout = r.text.partition(" ")
         self.focus_events = focus in ("1", "on")  # a format gives flags as 1
         self.timeout = int(timeout) if timeout.isdigit() else 1800
         self.load()
+        if not self.agents:
+            # Maybe agents started by hand (the scan takes a moment); else
+            # the agent menu, to start one, as prefix A.
+            agents, _ = st.discover(self.run_cmds, scan=True)
+            with self.lock:
+                self.hand = [a for a in agents if a.kind == "pane"]
+            self.load()
+        self.none = not self.agents
         for a in self.agents:
             if a.pane == self.previewed:
                 self.sel_key, self.home = a.key, a.name
         self.wake_r, self.wake_w = os.pipe()  # the scan thread wakes the loop
         threading.Thread(target=self.scanner, daemon=True).start()
+
+    def setup(self):
+        """What choose-session used to do, over the connection: where the
+        picker was opened (prefix u notes the client and pane on the window,
+        as formats can't go into the list pane's command), the slot (an
+        agent shown there already, or a placeholder of the picker's own),
+        and the list's place over it."""
+        me = self.me
+        r = self.c.run(f"display-message -p -t {me} " + quote("\t".join((
+            "#{window_id}", "#{session_id}", "#{window_width}", "#{window_height}",
+            "#{@agent_popup_picker_client}", "#{@agent_popup_picker_pane}",
+            # display-message runs strftime too: %% for a literal %.
+            "#{?@agent_popup_width,#{@agent_popup_width},90%%}",
+            "#{?@agent_popup_height,#{@agent_popup_height},90%%}",
+            "#{?@agent_popup_border,#{@agent_popup_border},rounded}",
+            "#{?@agent_popup_border_style,#{@agent_popup_border_style},fg=green}"))))
+        f = r.text.split("\t")
+        (self.window, self.wsession, ww, wh, self.client, self.origin,
+         opt_w, opt_h, lines, style) = f
+        ww, wh = int(ww), int(wh)
+
+        def size(opt, whole):
+            n = whole * int(opt[:-1]) // 100 if opt.endswith("%") else int(opt)
+            return max(min(n, whole), 5)
+        w, h = size(opt_w, ww), size(opt_h, wh)
+        x, y = (ww - w) // 2, (wh - h) // 2
+        lines = "single" if lines == "rounded" else lines  # pane frames aren't rounded
+        self.frame = [lines, style, style]
+        # An agent shown in the window: it's the slot; the picker goes back
+        # to the pane under it.
+        self.shown_before = self.slot = ""
+        r = self.c.run(f"list-panes -t {self.window} -F "
+                       "'#{pane_id} #{@agent_popup_home} #{@agent_popup_return}'")
+        for line in r.text.splitlines():
+            pane, _, rest = line.partition(" ")
+            home, _, back = rest.partition(" ")
+            if home:
+                self.shown_before = pane
+                if back.startswith("%"):
+                    self.origin = back
+                r2 = self.c.run(f"display-message -p -t {quote('=' + home + ':')} '#{{pane_id}}'")
+                self.slot = r2.text.strip()
+                break
+        if not self.slot:
+            self.slot = self.c.run(
+                f"new-pane -d -P -F '#{{pane_id}}' -t {self.window} -x {w} -y {h} -X {x} -Y {y} "
+                f"-B {quote(lines)} -S {quote(style)} -R {quote(style)} 'exec sleep 2147483647'"
+            ).text.strip()
+        title = quote("\ue0b3 Agents \ue0b1")
+        # The list in front, over the top of the slot (place() moves it to
+        # where it hides least), as wide as the slot.
+        self.c.send(f"move-pane -t {me} -z 0",
+                    f"resize-pane -t {me} -x {w}",
+                    f"move-pane -t {me} -X {x} -Y {y}",
+                    f"set-option -p -t {me} remain-on-exit off",
+                    f"set-option -p -t {me} @agent_popup_list on",
+                    f"set-option -p -t {me} @agent_popup_title {title}",
+                    f"set-option -p -t {me} pane-border-lines {quote(lines)}",
+                    f"set-option -p -t {me} pane-border-style {quote(style)}",
+                    f"set-option -p -t {me} pane-active-border-style {quote(style)}",
+                    f"set-option -w -t {self.window} pane-border-status top-floating",
+                    f"set-option -w -t {self.window} pane-border-format "
+                    + quote("#{?@agent_popup_title,#{@agent_popup_title},#{pane_title}}"))
 
     def run_cmds(self, commands):
         return [r.wait(5).lines for r in self.c.send(*commands)] if commands else []
@@ -475,6 +542,15 @@ class Picker:
         return None
 
     def run(self):
+        if self.none:
+            self.close()
+            subprocess.Popen([os.path.join(SCRIPTS, "choose-agent"), self.client, self.origin],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+            self.c.send(f"kill-pane -t {self.me}")
+            self.c.close()
+            return
+
         def resized(*_):
             # The window changed: the slot moved, and the list with it.
             self.dirty = True

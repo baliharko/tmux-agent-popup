@@ -1,55 +1,15 @@
 #!/usr/bin/env bash
-# The agent picker (agents.py): every agent session, the selected one shown
-# live in the slot where agents are shown (floating.sh), with the list
-# floating over the top of it. With no agent running, the agent menu
-# (choose-agent) comes up instead, to start one.
+# The agent picker (agents.py), as prefix u starts it (agent-popup.tmux):
+# for the agent menu's h, which goes back to it.
 #
 #   choose-session <client> <pane>
 set -u
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=floating.sh
-. "$DIR/floating.sh"
-
 client="$1" pane="$2"
-
 if ! command -v python3 >/dev/null 2>&1; then
   tmux display-message -c "$client" 'agent-popup: the picker needs python3'
   exit 0
 fi
-
-float_query "$pane"
-# No session: maybe agents started by hand; otherwise the menu, to start one.
-[ -n "$SESSIONS" ] || python3 "$DIR/agentstate.py" --any || exec "$DIR/choose-agent" "$client" "$pane"
-float_size
-lines="$BORDER"
-[ "$lines" != rounded ] || lines=single
-
-# The slot: an agent shown here already, or a placeholder of its own.
-shown=- slot=''
-if [ -n "$SHOWN" ]; then
-  float_fields "${SHOWN%%$'\n'*}" 5
-  shown="$FIELD1" return="$FIELD5"
-  float_session "$FIELD2"
-  slot="$PLACEHOLDER"
-  # The picker goes back to the pane under the agent.
-  case "$return" in %*) pane="$return" ;; esac
-fi
-if [ -z "$slot" ]; then
-  slot="$(tmux new-pane -d -P -F '#{pane_id}' -t "$WINDOW" -x "$FLOAT_W" -y "$FLOAT_H" \
-    -X "$FLOAT_X" -Y "$FLOAT_Y" -B "$lines" -S "$BSTYLE" -R "$BSTYLE" 'exec sleep 2147483647')"
-  shown=-
-fi
-
-# The list, over the top of the slot: a row per agent, the keys, its frame.
-# The picker grows it when it finds agents started by hand.
-count="$(printf '%s' "$SESSIONS" | grep -c .)"
-height=$((count + 3))
-[ "$height" -le $((FLOAT_H / 2)) ] || height=$((FLOAT_H / 2))
-tmux new-pane -t "$WINDOW" -x "$FLOAT_W" -y "$height" -X "$FLOAT_X" -Y "$FLOAT_Y" \
-  -B "$lines" -S "$BSTYLE" -R "$BSTYLE" \
-  python3 "$DIR/agents.py" "$client" "$pane" "$WINDOW" "$WSESSION" "$slot" "$shown" \; \
-  set-option -p remain-on-exit off \; \
-  set-option -p @agent_popup_list on \; \
-  set-option -p @agent_popup_title $'\356\202\263 Agents \356\202\261' \; \
-  set-option -w -t "$WINDOW" pane-border-status top-floating \; \
-  set-option -w -t "$WINDOW" pane-border-format '#{?@agent_popup_title,#{@agent_popup_title},#{pane_title}}'
+tmux set-option -w -t "$pane" @agent_popup_picker_client "$client" \; \
+  set-option -w -t "$pane" @agent_popup_picker_pane "$pane" \; \
+  new-pane -t "$pane" -x 90% -y 5 -X 5% -Y 5% python3 "$DIR/agents.py"

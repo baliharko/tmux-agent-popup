@@ -34,7 +34,19 @@ bind_script() {
 
 bind_script prefix "$(get_option @agent_popup_key a)" toggle
 bind_script prefix "$(get_option @agent_popup_menu_key A)" choose-agent
-bind_script prefix "$(get_option @agent_popup_picker_key u)" choose-session
+# The picker starts in its own pane straight from the key: no shell script
+# first, as it's the program a key press waits for. Formats can't go into
+# the pane's command, so the client and pane go in window options for it.
+# The pane starts roughly in place; the picker (agents.py) fits it.
+if command -v python3 >/dev/null 2>&1; then
+  tmux bind-key -T prefix "$(get_option @agent_popup_picker_key u)" \
+    set-option -wF @agent_popup_picker_client '#{client_name}' \\\; \
+    set-option -wF @agent_popup_picker_pane '#{pane_id}' \\\; \
+    new-pane -x 90% -y 5 -X 5% -Y 5% python3 "$DIR/scripts/agents.py"
+else
+  tmux bind-key -T prefix "$(get_option @agent_popup_picker_key u)" \
+    display-message 'agent-popup: the picker needs python3'
+fi
 
 # Optional toggle without the prefix, e.g. M-a. Off by default because a
 # root key is taken from every program running in tmux.
