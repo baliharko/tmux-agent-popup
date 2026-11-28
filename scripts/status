@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# The agents' states for the tmux status line, e.g. "1 waiting · 2 working".
-# Nothing when no agent runs. Use it in status-right as
-# #(/path/to/scripts/status), or as a theme's custom segment.
-exec "$(dirname "${BASH_SOURCE[0]}")/pick-session" --status
+# The agents' states for the tmux status line: a light and a count per
+# state, e.g. "● 1  ● 2" in red (waiting) and yellow (working). Nothing when
+# no agent runs. Use it in status-right as #(/path/to/scripts/status), or as
+# a theme's custom segment. See agentstate.py.
+command -v python3 >/dev/null 2>&1 || exit 0
+exec python3 "$(dirname "${BASH_SOURCE[0]}")/agentstate.py" --status

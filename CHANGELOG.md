@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Agents are shown in tmux 3.8's floating panes instead of popups. The
+  agent's own pane floats over your window, drawn by tmux like any other
+  pane: as fast as the agent writes, with its own cursor, colours and
+  scrollback. Before, a second tmux client ran inside a popup, which tmux
+  redraws in pieces and which fell behind with agents that repaint a lot
+  (half the frames, gaps of a quarter second). Showing an agent takes about
+  100 ms instead of 450. This needs tmux 3.8; on older tmux, use 0.2.
+
+- The picker (`prefix u`) is the plugin's own, no longer fzf. The selected
+  agent shows under the list as itself, live, and moving to another takes a
+  few milliseconds (it took about 200 ms, and the preview then updated five
+  times a second). It reads agents' states only when tmux says they were
+  active, and starts no programs as you move. Python 3 is needed now, for the
+  picker and the status line; fzf and jq aren't.
+
+- New agents start already shown, so tmux answers their colour questions
+  from your terminal. The colour probe, `@agent_popup_transparent` and the
+  answering pipe are gone, as are the popup relay, its cursor handling and
+  the navigation-key wrappers: a shown agent is a pane of your window, and
+  tmux's keys work as anywhere. `prefix d` on a shown agent hides it, and
+  `prefix &` puts the window's agent away before killing the window.
+  Loading this version over an earlier one puts back the keys the earlier
+  one wrapped.
+
 - Agent popups no longer flash the cursor over spinners and lines being
   redrawn, nor blink it while an agent is thinking. Each burst of the
   agent's output reaches the terminal as one synchronized update, whether or

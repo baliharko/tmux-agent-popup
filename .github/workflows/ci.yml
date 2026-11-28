@@ -14,37 +14,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        # scripts/popup-client.py is Python, not shell.
+        # The .py files are Python, not shell.
         run: shellcheck -x agent-popup.tmux $(find scripts -maxdepth 1 -type f ! -name '*.py') tests/run tests/check
 
   test:
     strategy:
       fail-fast: false
       matrix:
-        # ubuntu-24.04 ships tmux 3.4, the oldest supported version.
+        # Floating panes need tmux 3.8: built from source on Ubuntu, whose
+        # packages are older; Homebrew's on macOS.
         os: [ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install tmux and fzf
+      - name: Install tmux
         run: |
           if [ "$RUNNER_OS" = macOS ]; then
-            brew install tmux fzf
+            brew install tmux
           else
-            sudo apt-get update && sudo apt-get install -y tmux fzf
+            sudo apt-get update
+            sudo apt-get install -y build-essential bison pkg-config libevent-dev libncurses-dev
+            curl -fsSL https://github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz | tar xz
+            (cd tmux-3.8 && ./configure --prefix=/usr/local && make -j"$(nproc)" && sudo make install)
           fi
           tmux -V
-          fzf --version
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
       - name: Install pyte
         run: python -m pip install pyte
-      - name: Performance regression tests
-        run: python tests/performance.py
-      - name: Lifecycle regression tests
-        run: python tests/lifecycle.py
+      - name: Python scripts compile
+        run: python -m py_compile scripts/agents.py scripts/agentstate.py scripts/tmuxcm.py
       - name: End-to-end tests
         run: PYTHON=python tests/run
-      - name: Cursor tests
-        run: python tests/cursor.py

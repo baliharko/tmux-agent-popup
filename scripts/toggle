@@ -1,24 +1,31 @@
 #!/usr/bin/env bash
-# The main key. Inside an agent popup it dismisses the popup; the agent keeps
-# running. Anywhere else, it reopens the agent session last used in the
-# pane's directory, or shows the agent menu when none is running there yet.
+# The main key. With an agent shown in the window it hides it; the agent
+# keeps running. Otherwise it shows the agent session last used in the
+# pane's directory, or the agent menu when none is running there yet.
 #
 #   toggle <client> <pane>
 set -u
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=helpers.sh
-. "$DIR/helpers.sh"
+# shellcheck source=floating.sh
+. "$DIR/floating.sh"
 
 client="$1" pane="$2"
 
-leave_agent_session "$client" "$pane" && exit 0
+float_query "$pane"
+float_hide_shown && exit 0
+if [ "$IN_AGENT" = 1 ]; then
+  # A terminal switched to an agent's own session (prefix s, say).
+  tmux display-message -c "$client" 'agent-popup: already in an agent session'
+  exit 0
+fi
+[ -n "$PANE_DIR" ] || exit 0
 
-dir="$(tmux display-message -p -t "$pane" '#{pane_current_path}')"
-[ -n "$dir" ] || exit 0
-
-# open-agent reopens the agent's session used last here: this one.
-agent="$(dir_sessions "$dir" | head -n 1)"
-if [ -n "$agent" ]; then
-  exec "$DIR/open-agent" "${agent%% *}" "$client" "$pane"
+float_recent "$PANE_DIR"
+if [ -n "$RECENT" ]; then
+  # A session from before floating panes has no label yet: open-agent
+  # works it out once.
+  [ "$RECENT_LABELLED" = 1 ] || exec "$DIR/open-agent" "$RECENT_AGENT" "$client" "$pane"
+  float_show "$RECENT" "$pane"
+  exit 0
 fi
 exec "$DIR/choose-agent" "$client" "$pane"

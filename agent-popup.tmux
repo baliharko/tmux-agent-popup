@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# tmux-agent-popup: open coding agents in a popup, each in its own persistent
-# tmux session per project directory.
+# tmux-agent-popup: show coding agents floating over your tmux window, each
+# in its own persistent tmux session per project directory.
 #
 # TPM runs this file on startup. It only installs key bindings; the behaviour
 # lives in scripts/.
@@ -8,14 +8,14 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/helpers.sh
 . "$DIR/scripts/helpers.sh"
 
-# The agent menu's border and styles need tmux 3.4. #{version} is the
-# server's, e.g. "3.3a" or "next-3.6".
+# Agents are shown in floating panes, which tmux has from 3.8. #{version}
+# is the server's, e.g. "3.8" or "next-3.9".
 version="$(tmux display-message -p '#{version}' | sed 's/[^0-9.]//g')"
 case "$version" in
 [0-9]*.[0-9]*)
   major="${version%%.*}" minor="${version#*.}"
-  if [ "$major" -lt 3 ] || { [ "$major" -eq 3 ] && [ "${minor%%.*}" -lt 4 ]; }; then
-    tmux display-message "tmux-agent-popup needs tmux 3.4 or newer"
+  if [ "$major" -lt 3 ] || { [ "$major" -eq 3 ] && [ "${minor%%.*}" -lt 8 ]; }; then
+    tmux display-message "tmux-agent-popup needs tmux 3.8 or newer"
     exit 0
   fi
   ;;
@@ -25,9 +25,6 @@ esac
 # with #{q:}, so the install path can contain spaces, quotes or #.
 tmux set-option -g @agent_popup_dir "$DIR"
 
-# Forget the terminal's colours (scripts/probe-colours), so that reloading
-# the config picks up a new terminal theme.
-tmux set-option -gu @agent_popup_colours \; set-option -gu @agent_popup_palette
 
 # bind_script <table> <key> <script>
 bind_script() {
@@ -62,32 +59,101 @@ else
   tmux set-hook -ga client-resized "$hook"
 fi
 
-# Navigation keys, and c for a new window, pressed inside an agent popup act
-# on the window under it: the popup closes and the key does what it normally
-# does there. Each key's own binding is copied as-is into the
-# agent-popup-keys table (list-keys prints re-sourceable lines, so quoting
-# and multi-command bindings survive), and the prefix binding is replaced by
-# one that replays the key through that table: straight away in a normal
-# pane, via scripts/passthrough in an agent session. Unbound keys are left
-# alone. A key wrapped by an earlier load is only wrapped again, so its
-# wrapper is this version's.
+# A shown agent's placeholder (scripts/floating.sh) goes once the agent is
+# gone: it exited, or was killed with the window it was shown in. tmux runs
+# no hook before a kill, so this cleans up after one. The script runs only
+# while some agent is shown.
+reap="if-shell -F '#{S:#{?@agent_popup_placeholder_for,1,}}' {
+  run-shell -b \"#{q:@agent_popup_dir}/scripts/float-reap\"
+}"
+# A shown agent fits its window again when the window is resized.
+fit="if-shell -F '#{P:#{?#{||:#{@agent_popup_home},#{@agent_popup_list}},1,}}' {
+  run-shell -b \"#{q:@agent_popup_dir}/scripts/float-resize #{q:window_id}\"
+}"
+index="$(tmux show-hooks -g window-resized |
+  sed -n 's/^window-resized\[\([0-9]*\)\] .*scripts\/float-resize.*/\1/p' | head -n 1)"
+if [ -n "$index" ]; then
+  tmux set-hook -g "window-resized[$index]" "$fit"
+else
+  tmux set-hook -ga window-resized "$fit"
+fi
+
+for event in pane-exited window-closed; do
+  index="$(tmux show-hooks -g "$event" |
+    sed -n "s/^$event\\[\\([0-9]*\\)\\] .*scripts\\/float-reap.*/\\1/p" | head -n 1)"
+  if [ -n "$index" ]; then
+    tmux set-hook -g "$event[$index]" "$reap"
+  else
+    tmux set-hook -ga "$event" "$reap"
+  fi
+done
+
+# Earlier versions wrapped navigation keys for their popups (through
+# scripts/passthrough, now gone), keeping each key's own binding in the
+# agent-popup-keys table. Put those bindings back.
 bindings="$(tmux list-keys -T prefix)"
+saved="$(tmux list-keys -T agent-popup-keys 2>/dev/null)"
 copied="$(mktemp)"
-for key in $(get_option @agent_popup_passthrough_keys '0 1 2 3 4 5 6 7 8 9 c n p l w s ( ) h j k'); do
+printf '%s\n' "$bindings" | grep 'scripts/passthrough' |
+  awk '{ i = 2; if ($i == "-r") i++ } $i == "-T" { print $(i + 2) }' |
+  while IFS= read -r key; do
+    printf '%s\n' "$saved" |
+      awk -v k="$key" '{ i = 2; if ($i == "-r") i++ } $i == "-T" && $(i + 2) == k' |
+      sed -E 's/^(bind-key +(-r +)?)-T agent-popup-keys /\1-T prefix /' >"$copied"
+    if [ -s "$copied" ]; then
+      tmux source-file "$copied"
+    else
+      tmux unbind-key -T prefix "$key"
+    fi
+  done
+
+# And their popups' clean-up hooks (scripts/cleanup-client, now gone).
+tmux show-hooks -g client-detached 2>/dev/null |
+  sed -n 's/^client-detached\[\([0-9]*\)\] .*scripts\/cleanup-client.*/\1/p' |
+  while read -r index; do tmux set-hook -gu "client-detached[$index]"; done
+tmux list-sessions -f '#{@agent_popup_agent}' -F '#{session_id}' 2>/dev/null |
+  while read -r session; do
+    tmux show-hooks -t "$session" client-detached 2>/dev/null |
+      sed -n 's/^client-detached\[\([0-9]*\)\] .*scripts\/cleanup-client.*/\1/p' |
+      while read -r index; do tmux set-hook -u -t "$session" "client-detached[$index]"; done
+  done
+
+# Keys that kill a window would take a shown agent with it (tmux runs no
+# hook before a kill). Guarded, they first send the window's agents home,
+# then do what they normally do. A kill typed at the command prompt or run
+# by a script isn't guarded.
+for key in $(get_option @agent_popup_guard_keys '&'); do
   line="$(printf '%s\n' "$bindings" |
     awk -v k="$key" '{ i = 2; if ($i == "-r") i++ } $i == "-T" && $(i + 2) == k')"
   case "$line" in
-  '') continue ;; # unbound
-  *scripts/passthrough*) ;; # wrapped by an earlier load, its own binding copied
+  '') continue ;;
+  *scripts/toggle*) ;; # guarded by an earlier load, its own binding copied
   *)
     printf '%s\n' "$line" | sed -E 's/^(bind-key +(-r +)?)-T prefix /\1-T agent-popup-keys /' >"$copied"
     tmux source-file "$copied"
     ;;
   esac
-  repeat=()
-  case "$line" in 'bind-key -r '*) repeat=(-r) ;; esac
-  tmux bind-key ${repeat[@]+"${repeat[@]}"} -T prefix "$key" if-shell -F '#{@agent_popup_agent}' \
-    "run-shell -b \"#{q:@agent_popup_dir}/scripts/passthrough #{q:client_name} '$key' #{q:pane_id}\"" \
+  tmux bind-key -T prefix "$key" if-shell -F '#{P:#{?@agent_popup_home,1,}}' \
+    "run-shell \"#{q:@agent_popup_dir}/scripts/toggle #{q:client_name} #{q:window_id}\"" \\\; \
+    switch-client -T agent-popup-keys \\\; send-keys -K "$key"
+done
+
+# Keys that used to close an agent's popup, pressed in a shown agent, hide it
+# instead: prefix d would otherwise detach the whole terminal. Anywhere
+# else they do what they normally do.
+for key in $(get_option @agent_popup_dismiss_keys 'd'); do
+  line="$(printf '%s\n' "$bindings" |
+    awk -v k="$key" '{ i = 2; if ($i == "-r") i++ } $i == "-T" && $(i + 2) == k')"
+  case "$line" in
+  '') continue ;;
+  *scripts/toggle*) ;; # wrapped by an earlier load, its own binding copied
+  *)
+    printf '%s\n' "$line" | sed -E 's/^(bind-key +(-r +)?)-T prefix /\1-T agent-popup-keys /' >"$copied"
+    tmux source-file "$copied"
+    ;;
+  esac
+  tmux bind-key -T prefix "$key" if-shell -F '#{@agent_popup_home}' \
+    "run-shell -b \"#{q:@agent_popup_dir}/scripts/toggle #{q:client_name} #{q:pane_id}\"" \
     "switch-client -T agent-popup-keys ; send-keys -K '$key'"
 done
 rm -f "$copied"

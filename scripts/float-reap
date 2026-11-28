@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Closes placeholders (floating.sh) whose agent is gone: it exited, or was
+# killed with the window it was shown in. A placeholder's session goes with
+# it. Run by the pane-exited and window-closed hooks (agent-popup.tmux), only
+# while some placeholder exists.
+set -u
+panes=" $(tmux list-panes -a -F '#{pane_id}' | tr '\n' ' ') "
+tmux list-panes -a -F '#{pane_id} #{@agent_popup_placeholder_for}' |
+  while read -r pane agent; do
+    [ -n "$agent" ] || continue
+    case "$panes" in *" $agent "*) ;; *) tmux kill-pane -t "$pane" ;; esac
+  done

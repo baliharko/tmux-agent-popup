@@ -3,7 +3,7 @@
 # pty (tests/pty_client.py), types key presses into it and checks the result.
 # Agents are stand-ins (sleep, cat, false), so no agent CLI is needed.
 #
-#   tests/run            needs tmux 3.4+, python3 with pyte (pip install pyte)
+#   tests/run            needs tmux 3.8+, python3 with pyte (pip install pyte)
 #   PYTHON=... tests/run use another interpreter
 set -u
 unset TMUX # never touch the tmux server this is run from
@@ -14,6 +14,13 @@ PYTHON="${PYTHON:-python3}"
   echo "tests need pyte: $PYTHON -m pip install pyte" >&2
   exit 2
 }
+# Agents are shown in floating panes, from tmux 3.8.
+case "$(tmux -V | sed 's/[^0-9.]//g')" in
+[0-2].* | 3.[0-7] | 3.[0-7].*)
+  echo "tests need tmux 3.8 or newer ($(tmux -V))" >&2
+  exit 2
+  ;;
+esac
 
 SOCK="agent-popup-test-$$"
 # Physical path: on macOS the temp dir is behind the /var -> /private/var
@@ -99,9 +106,7 @@ SOCKET="$(t display-message -p '#{socket_path}')"
 
 # A stand-in agent that, like Codex or OpenCode, asks the terminal for its
 # background colour when it starts, and like Copilot for a palette colour,
-# and records the answers. They can come one at a time (the plugin answers
-# for the background after tmux answers for the palette, with
-# @agent_popup_transparent), so it reads twice, waiting up to 2s each time.
+# and records the answers, waiting up to 2s for each.
 cat >"$TMP/shade" <<'EOF'
 #!/bin/sh
 old="$(stty -g)"
@@ -124,20 +129,22 @@ CPID=$!
 # Hold the FIFO open read-write, so typing never blocks if the client dies.
 exec 3<>"$TMP/ctl"
 
-# Powerline thin chevrons around menu and popup titles (U+E0B3, U+E0B1).
+# Powerline thin chevrons around menu and agent titles (U+E0B3, U+E0B1).
 # printf rather than $'\u...': macOS ships bash 3.2.
 L="$(printf '\356\202\263')" R="$(printf '\356\202\261')"
-# The top-left corner of a rounded frame (U+256D).
-CORNER="$(printf '\342\225\255')"
+# The top-left corners of a menu's rounded frame (U+256D) and of a shown
+# agent's or the picker's frame (U+250C): pane frames have no rounded corners.
+CORNER="$(printf '\342\225\255')" PANE_CORNER="$(printf '\342\224\214')"
 
 failures=0
 pass() { printf '  ok    %s\n' "$1"; }
 fail() {
   printf '  FAIL  %s\n' "$1"
   failures=$((failures + 1))
-  # The last screen the check looked at, if it looked at one, and who's where.
+  # The last screen the check looked at, if it looked at one, and what's where.
   [ -f "$TMP/snap" ] && sed 's/^/        | /' "$TMP/snap"
   t list-clients -F '        client #{client_name} -> #{client_session} (keys: #{client_key_table})'
+  t list-panes -a -F '        pane #{pane_id} #{session_name}:#{window_index} floating=#{pane_floating_flag} #{pane_current_command} home=#{@agent_popup_home} for=#{@agent_popup_placeholder_for}'
   t show-messages 2>/dev/null | tail -n 3 | sed 's/^/        message /'
 }
 
@@ -170,29 +177,24 @@ check() {
 # settle: for checks that something did NOT happen.
 settle() { sleep 0.7; }
 # goto <tmux command...>: switch the terminal's session or window from here,
-# then give the client a moment. tmux 3.4 can drop a key that arrives while
-# the client is still switching; a person can't type that fast after one.
+# then give the client a moment.
 goto() {
   t "$@"
   sleep 0.3
 }
 
 press() { printf '%s\n' "$1" >&3; }
-# open_picker: prefix u, and wait for the picker's rows. A key pressed while
-# the previous popup is still closing goes to that popup and is lost; a
-# person would press it again, so the test does too, but only when no picker
-# came up at all (a second press would type into an open one).
+# picker_up: the picker's list is on the screen.
+picker_up() { snap && grep -qF 'j/k: move' "$TMP/snap"; }
+# open_picker: prefix u, and wait for the picker's rows.
 open_picker() {
   press '\x02u'
-  wait_up_to 2 screen_has 'ctrl-x: kill' || press '\x02u'
+  wait_for picker_up
   wait_for screen_has '● '
 }
-# open_menu: prefix A, and wait for the agent menu, pressing it again if the
-# popup that just closed swallowed it (as open_picker does). A key typed
-# after a menu that never came up would go to the shell instead.
+# open_menu: prefix A, and wait for the agent menu.
 open_menu() {
   press '\x02A'
-  wait_up_to 2 menu_up || press '\x02A'
   wait_for menu_up
 }
 snap() {
@@ -202,54 +204,55 @@ snap() {
 }
 screen_has() { snap && grep -qF -- "$1" "$TMP/snap"; }
 screen_lacks() { snap && ! grep -qF -- "$1" "$TMP/snap"; }
-# frame_is <colour>: the popup's or menu's frame is in <colour>, as pyte
-# names it ("green" for the terminal's green).
-frame_is() {
+# colour_of <char> <colour>: the first <char> on the screen is in <colour>,
+# as pyte names it ("green" for the terminal's green).
+colour_of() {
   rm -f "$TMP/fg"
-  printf '#fg %s %s\n' "$TMP/fg" "$CORNER" >&3
+  printf '#fg %s %s\n' "$TMP/fg" "$1" >&3
   wait_for test -f "$TMP/fg"
-  [ "$(cat "$TMP/fg")" = "$1" ]
+  [ "$(cat "$TMP/fg")" = "$2" ]
 }
+# frame_is <colour>: the menu's frame; pane_frame_is: a shown agent's.
+frame_is() { colour_of "$CORNER" "$1"; }
+pane_frame_is() { colour_of "$PANE_CORNER" "$1"; }
 
 session_for() { t list-sessions -F '#S' | grep "^agent-$1-" | head -n 1; }
 has_session() { [ -n "$(session_for "$1")" ]; }
 no_session() { ! has_session "$1"; }
-popup_on() { t list-clients -F '#{client_session}' | grep -q "^agent-$1-"; }
-attached_to() { t list-clients -F '#{client_session}' | grep -qx "$1"; }
-# no_picker: the picker is off the screen and its process has exited. fzf
-# blanks the screen before the picker's script finishes, and a popup opened
-# while the previous one is still closing can come up without keyboard input,
-# so also give tmux a moment to take the old popup down.
-no_picker() {
-  snap && ! grep -qF 'ctrl-x: kill' "$TMP/snap" || return 1
-  ! pgrep -f "$PLUGIN/scripts/pick-session" >/dev/null || return 1
-  sleep 0.2
+# agent_pane <session>: the agent's pane, wherever it is: in its session, or
+# shown, with a placeholder in the session.
+agent_pane() {
+  local pane for
+  read -r pane for <<<"$(t display-message -p -t "=$1:" '#{pane_id} #{@agent_popup_placeholder_for}')"
+  printf '%s\n' "${for:-$pane}"
 }
-# menu_up: the agent menu is on the screen, numbered, and not the picker:
-# both are titled Agents.
+# shown <agent>: an agent of <agent> floats over a window.
+shown() { t list-panes -a -F '#{pane_floating_flag} #{@agent_popup_home}' | grep -q "^1 agent-$1-"; }
+# shown_in <agent> <session>: ... over a window of <session>.
+shown_in() { t list-panes -s -t "=$2" -F '#{pane_floating_flag} #{@agent_popup_home}' | grep -q "^1 agent-$1-"; }
+not_shown_in() { ! shown_in "$@"; }
+# nothing_shown: no agent, picker or placeholder floats anywhere.
+nothing_shown() { ! t list-panes -a -F '#{pane_floating_flag}' | grep -qx 1; }
+no_picker() { snap && ! grep -qF 'j/k: move' "$TMP/snap" && nothing_shown; }
+# menu_up: the agent menu is on the screen, numbered.
 menu_up() {
   snap && grep -qF "$L Agents $R" "$TMP/snap" && grep -qF '(1)' "$TMP/snap" &&
-    ! grep -qF 'ctrl-x: kill' "$TMP/snap"
+    ! grep -qF 'j/k: move' "$TMP/snap"
 }
-# no_popup: no agent is shown, and the popups' relays (popup-client.py) have
-# exited: a popup stays up, taking keys, until its relay has.
-no_popup() {
-  ! t list-clients -F '#{client_session}' | grep -q '^agent-' &&
-    ! pgrep -f "$PLUGIN/scripts/popup-client.py" >/dev/null
-}
-main_attached() { t list-clients -F '#{client_session}' | grep -qx main; }
+attached_to() { t list-clients -F '#{client_session}' | grep -qx "$1"; }
+main_attached() { attached_to main; }
 sessions_named() { [ "$(t list-sessions -F '#S' | grep -c "^agent-$1-")" -eq "$2" ]; }
-# opt_is <agent> <option> <value> [-w]
-opt_is() { [ "$(t show-options ${4:+"$4"} -t "=$(session_for "$1"):" "$2")" = "$2 $3" ]; }
-# client_pane_is <pane>: the terminal is showing <pane>. Read from list-clients,
-# where #{pane_id} is each client's own pane; display-message -c would give
-# the pane of whichever session was active last.
+# opt_is <agent> <option> <value>: a session option.
+opt_is() { [ "$(t show-options -t "=$(session_for "$1"):" "$2")" = "$2 $3" ]; }
+# pane_opt_is <agent> <option> <value>: an option of its pane.
+pane_opt_is() { [ "$(t show-options -pv -t "$(agent_pane "$(session_for "$1")")" "$2")" = "$3" ]; }
+# client_pane_is <pane>: the terminal is showing <pane>.
 client_pane_is() { [ "$(t list-clients -F '#{pane_id}' | head -n 1)" = "$1" ]; }
 # The highest tick-N on screen: livebot's counter, as the preview shows it.
 max_tick() { snap && grep -oE 'tick-[0-9]+' "$TMP/snap" | sed 's/tick-//' | sort -n | tail -n 1; }
 ticks_past() { [ "$(max_tick)" -gt "$1" ]; }
 # preview_keeps_up: five times in a row, the preview moves on within a quarter
-# of a second. A once-a-second preview rarely manages that.
+# of a second.
 preview_keeps_up() {
   local before after
   for _ in 1 2 3 4 5; do
@@ -273,91 +276,21 @@ preview_stopped() {
 focus() {
   if [ "$1" = in ]; then press '\x1b[I'; else press '\x1b[O'; fi
 }
-# focused / unfocused: whether tmux sees the terminal as in the front.
 focused() { t list-clients -F '#{client_flags}' | head -n 1 | grep -q focused; }
 unfocused() { ! focused; }
-# fzf_at_least <major> <minor>, as in pick-session.
-fzf_at_least() {
-  local v
-  v="$(fzf --version 2>/dev/null)"
-  v="${v%% *}"
-  [ "${v%%.*}" -gt "$1" ] || { [ "${v%%.*}" -eq "$1" ] && [ "$(printf '%s' "${v#*.}" | cut -d. -f1)" -ge "$2" ]; }
-}
-# search <text>: filter the picker's list. From fzf 0.46, / starts a search
-# (from 0.59 only / does); before, typing does.
-search() {
-  if fzf_at_least 0 46; then press '/'; fi
-  press "$1"
-}
-# nav_mode: the picker is in nav mode, with no input line on fzf 0.59 and
-# later, and its nav prompt before.
-nav_mode() {
-  if fzf_at_least 0 59; then
-    snap && grep -qF 'j/k: move' "$TMP/snap" && ! grep -qE 'nav>|search>' "$TMP/snap"
-  else
-    screen_has 'nav>'
-  fi
-}
 # rows_are <n>: the picker lists <n> agents.
 rows_are() { snap && [ "$(grep -cE '● (idle|working|waiting) ' "$TMP/snap")" -eq "$1" ]; }
-# fzf's loading spinner (one of its braille frames) on the count line.
-spinner_on() { grep -E '[0-9]+/[0-9]+' "$TMP/snap" | grep -qE '⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏'; }
-# mostly_idle_spinner: the spinner is off in at least half of 6 screens taken
-# a quarter second apart, i.e. it shows while a refresh runs, not all the
-# time as with a pause inside the reload (about 90% on).
-mostly_idle_spinner() {
-  local off=0
-  for _ in 1 2 3 4 5 6; do
-    snap && ! spinner_on && off=$((off + 1))
-    sleep 0.25
-  done
-  [ "$off" -ge 3 ]
-}
-# fzf_has_timer, as in pick-session.
-fzf_has_timer() {
-  fzf --filter x --bind 'every(1):ignore' </dev/null >/dev/null 2>&1
-  [ "$?" -ne 2 ]
-}
 # claude_says <session> <status>: Claude Code in <session> reports <status>.
 claude_says() {
   printf '[{"pid": %s, "kind": "interactive", "status": "%s"}]\n' \
-    "$(t display-message -p -t "=$1:" '#{pane_pid}')" "$2" >"$TMP/claude-agents.json"
-}
-# preview_of <session> [rows]: what the picker's preview shows for it, in a
-# preview <rows> high (all of it if not given).
-preview_of() {
-  FZF_PREVIEW_LINES="${2:-}" TMUX="$SOCKET,$(t display-message -p '#{pid}'),0" \
-    "$PLUGIN/scripts/pick-session" --preview session "$1"
-}
-# preview_top_row_is <text>: the picker's preview starts with <text>, and
-# that's all its first row shows. The row below the picker's title.
-preview_top_row_is() {
-  snap && awk -F'│' -v t="$1" '
-    /Agents/ { getline; row = $2; sub(/ +$/, "", row); ok = index(row, t) == 1 && row !~ /[0-9]+\/[0-9]+$/; exit }
-    END { exit !ok }' "$TMP/snap"
+    "$(t display-message -p -t "$(agent_pane "$1")" '#{pane_pid}')" "$2" >"$TMP/claude-agents.json"
 }
 # status_is <text>: what the status-line script prints.
 status_is() {
   [ "$(TMUX="$SOCKET,$(t display-message -p '#{pid}'),0" "$PLUGIN/scripts/status")" = "$1" ]
 }
-# preview_matches <session> <rows> <regex>
-preview_matches() { preview_of "$1" "$2" | grep -qE -- "$3"; }
 # ring_bell <session>: the agent in <session> rings the terminal bell.
-ring_bell() { printf '\a' >"$(t display-message -p -t "=$1:" '#{pane_tty}')"; }
-colours_cached() { [ "$(t show-options -gv @agent_popup_colours)" = "$1" ]; }
-pane_style_is() { [ "$(t show-options -pv -t "=$(session_for "$1"):" window-style)" = "$2" ]; }
-# answering_pipe <agent> / no_answering_pipe <agent>: whether the plugin's
-# pipe that answers for the background (scripts/answer-background) is on the
-# agent's pane.
-answering_pipe() { [ "$(t display-message -p -t "=$(session_for "$1"):" '#{pane_pipe}#{@agent_popup_answering}')" = 1on ]; }
-no_answering_pipe() { [ "$(t display-message -p -t "=$(session_for "$1"):" '#{pane_pipe}#{@agent_popup_answering}')" = 0 ]; }
-palette_cached() { [ "$(t show-options -gv @agent_popup_palette)" = "$1" ]; }
-# tmux_at_least <major> <minor>: prints "yes" if the server's tmux is that
-# version or newer ("3.4", "3.7c", "next-3.8").
-tmux_at_least() {
-  t display-message -p '#{version}' | sed 's/[^0-9.]//g' |
-    awk -F. -v M="$1" -v m="$2" '$1 > M || ($1 == M && $2 + 0 >= m) { print "yes" }'
-}
+ring_bell() { printf '\a' >"$(t display-message -p -t "$(agent_pane "$1")" '#{pane_tty}')"; }
 windows_in_main() { [ "$(t list-windows -t main | wc -l | tr -d ' ')" = "$1" ]; }
 windows_in_session() { [ "$(t list-windows -t "=$(session_for "$1"):" | wc -l | tr -d ' ')" = "$2" ]; }
 # process_gone <pid>: it exited. A zombie has too, though its parent may not
@@ -369,19 +302,9 @@ process_gone() {
   esac
 }
 window_is() { [ "$(t display-message -p -t main: '#{window_index}')" = "$1" ]; }
-wrapped_keys() { [ "$(t list-keys -T prefix | grep -c 'scripts/passthrough')" -eq "$1" ]; }
-# wraps_with_pane <key>: its wrapper passes the pane. (list-keys with a key
-# prints nothing on tmux 3.7.)
-wraps_with_pane() { t list-keys -T prefix | grep -F "scripts/passthrough #{q:client_name} '$1' #{q:pane_id}" >/dev/null; }
 in_dir() { [ "$(t display-message -p -t main: '#{pane_current_path}')" = "$1" ]; }
-# fg_is <char> <colour>: the first <char> on the screen is in <colour>, as
-# pyte names it.
-fg_is() {
-  rm -f "$TMP/fg"
-  printf '#fg %s %s\n' "$TMP/fg" "$1" >&3
-  wait_for test -f "$TMP/fg"
-  [ "$(cat "$TMP/fg")" = "$2" ]
-}
+# fg_is <char> <colour>, fg_isnt: the first <char> on the screen.
+fg_is() { colour_of "$1" "$2"; }
 fg_isnt() {
   rm -f "$TMP/fg"
   printf '#fg %s %s\n' "$TMP/fg" "$1" >&3
@@ -389,19 +312,22 @@ fg_isnt() {
   [ "$(cat "$TMP/fg")" != "$2" ] && [ "$(cat "$TMP/fg")" != none ]
 }
 # cell_of <text>: where <text> is on the screen, as a mouse report gives it:
-# "column;row", from 1. The column can be a little to the right, since awk
-# may count bytes, not characters.
+# "column;row", from 1.
 cell_of() { snap && awk -v t="$1" 'index($0, t) { print index($0, t) ";" NR; exit }' "$TMP/snap"; }
 # pane_lacks <pane> <text>: the pane doesn't show <text>.
 pane_lacks() { ! t capture-pane -p -t "$1" | grep -qF -- "$2"; }
-# first_model_is <model>: of the stand-in's models, the menu lists <model>
-# first.
 first_model_is() {
   snap && [ "$(grep -oE 'qwen3.5:35b-a3b-coding-nvfp4|gpt-oss:20b' "$TMP/snap" | head -n 1)" = "$1" ]
 }
 # Script failures and output show up in view mode, in whichever pane the key
 # was pressed in, not necessarily the current one.
 no_view_mode() { ! t list-panes -a -F '#{pane_in_mode}' | grep -q 1; }
+# focused_on_agent <agent>: the shown agent has the keyboard.
+focused_on_agent() { [ "$(t display-message -p -t main: '#{@agent_popup_home}')" = "$(session_for "$1")" ]; }
+# placeholders_left <n>: placeholders in agent sessions (one per shown agent).
+placeholders_left() {
+  [ "$(t list-panes -a -F '#{@agent_popup_placeholder_for}' | grep -c .)" -eq "$1" ]
+}
 
 wait_for main_attached || {
   echo "client failed to attach" >&2
@@ -415,135 +341,108 @@ check 'the menu title has the chevrons' screen_has "$L Agents $R"
 check '... and a green frame' frame_is green
 check 'the menu lists every agent' screen_has 'Broken'
 press '1'
-check 'choosing Claude Code opens its popup' popup_on claude
-check 'the popup title has the chevrons' screen_has "$L Claude Code $R"
-check '... and a green frame' frame_is green
+check 'choosing Claude Code shows it, floating over the window' shown claude
+check '... with the keyboard' focused_on_agent claude
+check 'its title has the chevrons' screen_has "$L Claude Code $R"
+check '... and a green frame' pane_frame_is green
 check 'the session is named after the directory' has_session 'claude-my_proj_x_nvim'
 check 'status bar is off in the session' opt_is claude status off
 check 'detach-on-destroy is forced on' opt_is claude detach-on-destroy on
-check 'remain-on-exit is forced off' opt_is claude remain-on-exit off -w
+check 'remain-on-exit is forced off for the agent' pane_opt_is claude remain-on-exit off
 
 echo "terminal colours"
-check "the terminal's colours are learned once and cached" colours_cached 'fg=#dcd7ba,bg=#1f1f28'
-# tmux passes palette questions on to the terminal from 3.6.
-if [ "$(tmux_at_least 3 6)" ]; then
-  check '... with its palette' palette_cached '#102030 #112131 #122232 #132333 #142434 #152535 #162636 #172737 #182838 #192939 #1a2a3a #1b2b3b #1c2c3c #1d2d3d #1e2e3e #1f2f3f'
-else
-  check '... without a palette on this tmux' palette_cached none
-fi
-check '... by a window that closes itself' windows_in_main 1
-press '\x02a' # put away Claude Code's popup from above
-wait_for no_popup
+press '\x02a'
+wait_for nothing_shown
 press '\x02A'
-wait_for screen_has 'Agents'
+wait_for menu_up
 press '5'
-wait_for popup_on shade
+wait_for shown shade
+# tmux answers for a pane in a window a terminal shows: the agent starts
+# there, so it gets its first answers.
 check 'an agent asking for the background gets the real terminal colour' \
   grep -q 'rgb:1f1f/1f1f/2828' "$TMP/shade.reply"
-if [ "$(tmux_at_least 3 6)" ]; then
-  check '... and for a palette colour, the real one' grep -q ']4;10;rgb:1a1a/2a2a/3a3a' "$TMP/shade.reply"
-fi
+check '... and for a palette colour, the real one' grep -q ']4;10;rgb:1a1a/2a2a/3a3a' "$TMP/shade.reply"
+check '... without a style of its own, so a see-through terminal shows through' \
+  [ -z "$(t show-options -pv -t "$(agent_pane "$(session_for shade)")" window-style)" ]
 press '\x02a'
-wait_for no_popup
+wait_for nothing_shown
 t kill-session -t "=$(session_for shade)"
-check "an agent pane gets the terminal's colours as its style" pane_style_is claude 'fg=#dcd7ba,bg=#1f1f28'
-t set -g @agent_popup_transparent on
-rm -f "$TMP/shade.reply"
-press '\x02A'
-wait_for screen_has 'Agents'
-press '5'
-wait_for popup_on shade
-check '... without the background, with @agent_popup_transparent' pane_style_is shade 'fg=#dcd7ba'
-# tmux can't answer for a background it doesn't draw; the plugin does.
-check "... yet an agent asking for the background gets the terminal's" \
-  grep -q ']11;rgb:1f1f/1f1f/2828' "$TMP/shade.reply"
-press '\x02a'
-wait_for no_popup
-t set -gu @agent_popup_transparent
-press '\x02a' # the agent used last here: the stand-in
-wait_for popup_on shade
-check '... from a pipe that stops when the option goes off' no_answering_pipe shade
-press '\x02a'
-wait_for no_popup
-t kill-session -t "=$(session_for shade)"
-t set -g @agent_popup_transparent on
-press '\x02a' # and bring Claude Code back for the next section
-wait_for popup_on claude
-check '... and starts for agents already running when it comes on' answering_pipe claude
-check '... which lose the background too' pane_style_is claude 'fg=#dcd7ba'
-t set -gu @agent_popup_transparent
+check 'no placeholder is left behind' placeholders_left 0
 
 echo "toggle"
 press '\x02a'
-check 'prefix a inside the popup dismisses it' no_popup
+check 'prefix a shows the agent used last' shown claude
+press '\x02a'
+check 'prefix a on a shown agent hides it' nothing_shown
 check 'the agent keeps running' has_session claude
+check '... back in its session' [ "$(t display-message -p -t "=$(session_for claude):" '#{pane_current_command}')" = sleep ]
 t set-option -g @agent_popup_border_style fg=blue
 press '\x02a'
-check 'prefix a reopens the agent without the menu' popup_on claude
+check 'prefix a shows it again without the menu' shown claude
 check '... in the same session' sessions_named claude 1
-check '... in the frame colour set with @agent_popup_border_style' frame_is blue
+check '... in the frame colour set with @agent_popup_border_style' pane_frame_is blue
 t set-option -gu @agent_popup_border_style
 press '\x02d'
-check 'prefix d dismisses it too' no_popup
+check 'prefix d on a shown agent hides it, rather than detaching' nothing_shown
+check '... focus back on the pane under it' [ "$(t display-message -p -t main: '#{pane_floating_flag}')" = 0 ]
 
 echo "several agents"
 press '\x02A'
 check 'prefix A opens the menu' screen_has 'Agents'
 check 'running agents are marked' screen_has '● Claude Code'
 press '2'
-check 'choosing Codex opens it' popup_on codex
+check 'choosing Codex shows it' shown codex
 press '\x02a'
-wait_for no_popup
+wait_for nothing_shown
 press '\x02a'
-check 'prefix a reopens the most recently used agent' popup_on codex
+check 'prefix a shows the most recently used agent' shown codex
 press '\x04'
-check 'quitting the agent closes the popup' no_popup
+check 'quitting the agent closes it' nothing_shown
 check '... and ends its session' no_session codex
+check '... leaving no placeholder' placeholders_left 0
 press '\x02a'
-check 'prefix a falls back to the remaining agent' popup_on claude
+check 'prefix a falls back to the remaining agent' shown claude
 press '\x02A'
-check 'prefix A inside the popup dismisses it' no_popup
+check 'prefix A over a shown agent opens the menu' menu_up
+press '\x1b'
+wait_for screen_lacks "$L Agents $R"
+check '... and closing it leaves the agent shown' shown claude
 
 echo "several sessions of one agent"
 open_menu
 press 'n' # on the first item: Claude Code, which runs here
 check 'n in the menu starts another session of the highlighted agent' sessions_named claude 2
-check '... in a popup titled with its number' screen_has "$L Claude Code #2 $R"
+check '... shown titled with its number' screen_has "$L Claude Code #2 $R"
+check '... in place of the one shown' [ "$(t list-panes -a -F '#{pane_floating_flag}' | grep -c 1)" -eq 1 ]
 check '... named like the first, with its number after it' \
   [ "$(t list-sessions -F '#S' | grep -c '^agent-claude-my_proj_x_nvim-[0-9a-f]*-2$')" -eq 1 ]
-# The title shows before the popup's client attaches; until it has, no_popup
-# would pass at once, and prefix a would reach the popup only later.
-wait_for popup_on claude
 press '\x02a'
-wait_for no_popup
+wait_for nothing_shown
 press '\x02a'
-check 'prefix a reopens the session used last' screen_has "$L Claude Code #2 $R"
-wait_for popup_on claude
+check 'prefix a shows the session used last' screen_has "$L Claude Code #2 $R"
 press '\x02a'
-wait_for no_popup
+wait_for nothing_shown
 open_menu
 press '1'
 check '... and so does picking the agent in the menu' screen_has "$L Claude Code #2 $R"
 check '... starting no other' sessions_named claude 2
-wait_for popup_on claude
 press '\x02a'
-wait_for no_popup
-if command -v fzf >/dev/null 2>&1; then
-  open_picker
-  check 'the picker lists both, the second with its number' screen_has 'Claude Code #2  my proj:x.nvim'
-  check '... lining up the first with it' screen_has "Claude Code$(printf '%5s' '')my proj:x.nvim"
-  press '\x03'
-  wait_for no_picker
-fi
+wait_for nothing_shown
+open_picker
+check 'the picker lists both, the second with its number' screen_has 'Claude Code #2  my proj:x.nvim'
+check '... lining up the first with it' screen_has "Claude Code$(printf '%5s' '')my proj:x.nvim"
+press 'q'
+wait_for no_picker
 second="$(t list-sessions -F '#S' | grep '^agent-claude-my_proj_x_nvim-.*-2$')"
 first="${second%-2}"
 t kill-session -t "=$first"
 open_menu
 press 'n'
-check 'with the first gone, a new session takes its place' attached_to "$first"
+check 'with the first gone, a new session takes its place' shown_in claude main
 check '... with no number' screen_has "$L Claude Code $R"
+check '... named like the first was' has_session "${first#agent-}"
 press '\x02a'
-wait_for no_popup
+wait_for nothing_shown
 t kill-session -t "=$second"
 
 echo "Pi built-in agent"
@@ -552,14 +451,14 @@ t set-option -g @agent_popup_pi_cmd cat
 press '\x02A'
 check 'Pi appears in the default menu' screen_has 'Pi'
 press '5'
-check 'choosing Pi opens its popup' popup_on pi
+check 'choosing Pi shows it' shown pi
 press '\x02a'
 check 'Pi keeps running while hidden' has_session pi
 press '\x02a'
-check 'the toggle reopens Pi' popup_on pi
+check 'the toggle shows Pi again' shown pi
 press '\x04'
 check 'quitting Pi ends its session' no_session pi
-wait_for no_popup
+wait_for nothing_shown
 t set-option -g @agent_popup_pi_label 'Custom Pi'
 press '\x02A'
 check 'Pi respects a custom label' screen_has 'Custom Pi'
@@ -569,10 +468,10 @@ check 'Pi is offered for local models' screen_has 'Custom Pi'
 press '5'
 wait_for screen_has 'Custom Pi · model'
 press '1'
-check 'Pi opens on a local model' popup_on 'pi+local'
+check 'Pi starts on a local model' shown 'pi+local'
 check 'Pi passes the selected model to Ollama' screen_has 'ollama-launch pi --model qwen3.5:35b-a3b-coding-nvfp4'
 press '\x02a'
-wait_for no_popup
+wait_for nothing_shown
 t kill-session -t "=$(session_for 'pi+local')"
 t set-option -gu @agent_popup_pi_label
 t set-option -gu @agent_popup_pi_cmd
@@ -581,24 +480,25 @@ t set-option -g @agent_popup_agents 'claude codex copilot broken shade'
 
 echo "root key"
 press '\x1ba'
-check 'M-a opens the popup' popup_on claude
+check 'M-a shows the agent' shown claude
 press '\x1ba'
-check 'M-a inside the popup dismisses it' no_popup
+check 'M-a on it hides it' nothing_shown
 
 echo "failures"
 press '\x02A'
-wait_for screen_has 'Agents'
+wait_for menu_up
 press '3'
 check 'a missing agent binary is reported' screen_has 'no-such-agent-binary not found'
 check '... and creates no session' no_session copilot
 press '\x02A'
-wait_for screen_has 'Agents'
+wait_for menu_up
 press '4'
 check 'an agent that exits at once is reported' screen_has 'Broken exited straight away'
 check '... and leaves no dead session behind' no_session broken
+check '... nor a dead pane' nothing_shown
 t set-option -g remain-on-exit off
 press '\x02A'
-wait_for screen_has 'Agents'
+wait_for menu_up
 press '4'
 check '... also without a global remain-on-exit' screen_has 'Broken exited straight away'
 check '... again leaving no session' no_session broken
@@ -607,7 +507,7 @@ check 'no script output lands in the pane' no_view_mode
 
 echo "local models"
 press '\x02A'
-wait_for screen_has 'Agents'
+wait_for menu_up
 check 'with ollama installed, the menu ends with Local model' screen_has 'Local model ›'
 press '6'
 check '... which lists the agents ollama can launch' screen_has "$L Local model $R"
@@ -619,38 +519,37 @@ check '... leaving out names that would need quoting' screen_lacks 'bad#model'
 press '2'
 check 'the agent starts on that model, through ollama launch' \
   screen_has 'ollama-launch copilot --model gpt-oss:20b'
-check '... in a popup titled with both' screen_has "$L Copilot · gpt-oss:20b $R"
-check '... in a session of its own' popup_on 'copilot+local'
+check '... titled with both' screen_has "$L Copilot · gpt-oss:20b $R"
+check '... in a session of its own' shown 'copilot+local'
 press '\x02a'
-wait_for no_popup
+wait_for nothing_shown
 press '\x02a'
-check 'prefix a reopens it' popup_on 'copilot+local'
+check 'prefix a shows it again' shown 'copilot+local'
 press '\x02a'
-wait_for no_popup
-if command -v fzf >/dev/null 2>&1; then
-  open_picker
-  check 'the picker names the model after the agent' screen_has 'Copilot gpt-oss:20b  my proj:x.nvim'
-  check '... and lines up the other rows with it' screen_has "Claude Code$(printf '%10s' '')my proj:x.nvim"
-  search "'gpt-oss"
-  sleep 0.3
-  press '\r'
-  check '... and opens it in a popup titled with both' screen_has "$L Copilot · gpt-oss:20b $R"
-  wait_for popup_on 'copilot+local'
-  press '\x02a'
-  wait_for no_popup
-fi
+wait_for nothing_shown
+open_picker
+check 'the picker names the model after the agent' screen_has 'Copilot · gpt-oss:20b  my proj:x.nvim'
+check '... and lines up the other rows with it' screen_has "Claude Code$(printf '%12s' '')my proj:x.nvim"
+press '/'
+press 'gpt-oss'
+wait_for rows_are 1
+press '\r'
+check '... and opens it titled with both' screen_has "$L Copilot · gpt-oss:20b $R"
+check '... shown' shown 'copilot+local'
+press '\x02a'
+wait_for nothing_shown
 press '\x02A'
-wait_for screen_has 'Agents'
+wait_for menu_up
 check 'the menu marks Local model while one runs here' screen_has '● Local model'
 press '6'
 check '... and the agent, with its model' screen_has '● Copilot  gpt-oss:20b'
 press '3'
-check 'picking it again reopens it without asking for a model' popup_on 'copilot+local'
+check 'picking it again shows it without asking for a model' shown 'copilot+local'
 check '... in the same session' sessions_named 'copilot+local' 1
 press '\x02a'
-wait_for no_popup
+wait_for nothing_shown
 press '\x02A'
-wait_for screen_has 'Agents'
+wait_for menu_up
 press '6'
 wait_for screen_has "$L Local model $R"
 press 'j'
@@ -660,26 +559,25 @@ check 'n on it asks for a model' screen_has "$L Copilot · model $R"
 press '1'
 check '... and starts another session' sessions_named 'copilot+local' 2
 check '... titled with the model and its number' screen_has "$L Copilot · gpt-oss:20b #2 $R"
-wait_for popup_on 'copilot+local'
 press '\x02a'
-wait_for no_popup
+wait_for nothing_shown
 t kill-session -t "=$(t list-sessions -F '#S' | grep '^agent-copilot+local-.*-2$')"
 press '\x02A'
-wait_for screen_has 'Agents'
+wait_for menu_up
 press '6'
 wait_for screen_has "$L Local model $R"
 press '1'
 wait_for screen_has "$L Claude Code · model $R"
 check 'the model used last comes first' first_model_is 'gpt-oss:20b'
 press '1'
-check 'an agent on a local model runs next to its usual session' popup_on 'claude+local'
+check 'an agent on a local model runs next to its usual session' shown 'claude+local'
 check '... leaving that one alone' sessions_named claude 1
 press '\x02a'
-wait_for no_popup
+wait_for nothing_shown
 t kill-session -t "=$(session_for 'claude+local')" \; kill-session -t "=$(session_for 'copilot+local')"
 mv "$TMP/ollama-list" "$TMP/ollama-list.off"
 press '\x02A'
-wait_for screen_has 'Agents'
+wait_for menu_up
 press '6'
 wait_for screen_has "$L Local model $R"
 press '3'
@@ -689,29 +587,17 @@ mv "$TMP/ollama-list.off" "$TMP/ollama-list"
 check 'no script output lands in the pane' no_view_mode
 
 echo "menu keys"
-# The highlight is in menu-selected-style. Up to tmux 3.7 that's
-# bg=yellow,fg=black, and the other rows have the terminal's colours. From
-# 3.8 it's bg=themeyellow,fg=themeblack, theme colours that stand for one of
-# a set depending on the terminal, and the other rows have menu-style's
-# (fg=themewhite). There, themeblack is pinned to an X11 colour, which the
-# menu has to ask tmux for too: darkgoldenrod, b8860b as pyte names it.
-themes=''
-if t show-options -sv dark-theme-black >/dev/null 2>&1; then
-  themes=1
-  t set-option -s dark-theme-black darkgoldenrod \; set-option -s light-theme-black darkgoldenrod
-fi
+# The highlight is in menu-selected-style: from tmux 3.8 bg=themeyellow,
+# fg=themeblack, theme colours that stand for one of a set depending on the
+# terminal. themeblack is pinned to an X11 colour here, which the menu has to
+# ask tmux for: darkgoldenrod, b8860b as pyte names it.
+t set-option -s dark-theme-black darkgoldenrod \; set-option -s light-theme-black darkgoldenrod
 press '\x02A'
 wait_for screen_has 'Local model ›'
-if [ -n "$themes" ]; then
-  check 'the last item starts without the highlight' fg_isnt '›' b8860b
-  press 'k'
-  check 'k goes round to it from the first, highlighting it in menu-selected-style' fg_is '›' b8860b
-  t set-option -su dark-theme-black \; set-option -su light-theme-black
-else
-  check 'the last item starts without the highlight' fg_is '›' default
-  press 'k'
-  check 'k goes round to it from the first, highlighting it in menu-selected-style' fg_is '›' black
-fi
+check 'the last item starts without the highlight' fg_isnt '›' b8860b
+press 'k'
+check 'k goes round to it from the first, highlighting it in menu-selected-style' fg_is '›' b8860b
+t set-option -su dark-theme-black \; set-option -su light-theme-black
 press 'l'
 check 'l opens the highlighted item: the next menu' screen_has "$L Local model $R"
 press 'j'
@@ -732,7 +618,7 @@ press 'h'
 wait_for screen_has "$L Agents $R"
 press 'h'
 check 'h in the first menu closes it' screen_lacks "$L Agents $R"
-check '... starting nothing' no_popup
+check '... starting nothing' nothing_shown
 # Typed as quickly as someone who knows the way: keys typed between two
 # menus, before the next is up, would go to the pane underneath.
 open_menu
@@ -740,28 +626,28 @@ for key in 6 3 1; do
   press "$key"
   sleep 0.1
 done
-check 'keys typed quickly reach each menu in turn' popup_on 'copilot+local'
+check 'keys typed quickly reach each menu in turn' shown 'copilot+local'
 check '... none of them the pane underneath' pane_lacks main: 631
 press '\x02a'
-wait_for no_popup
+wait_for nothing_shown
 t kill-session -t "=$(session_for 'copilot+local')"
 t set -g mouse on
 press '\x02A'
 wait_for screen_has 'Local model ›'
 at="$(cell_of Codex)"
 press "\\x1b[<0;${at}M\\x1b[<0;${at}m"
-check 'a mouse click picks an item' popup_on codex
+check 'a mouse click picks an item' shown codex
 press '\x02a'
-wait_for no_popup
+wait_for nothing_shown
 t kill-session -t "=$(session_for codex)"
 t set -gu mouse
 check 'no script output lands in the pane' no_view_mode
 
-echo "agent session outside a popup"
+echo "agent session"
 goto switch-client -c "$(t list-clients -F '#{client_name}' | head -n 1)" -t "=$(session_for claude):"
 press '\x02a'
-check 'prefix a says so instead of detaching the terminal' screen_has 'already in an agent session'
-check 'the terminal stays attached' popup_on claude
+check 'prefix a in an agent session says so' screen_has 'already in an agent session'
+check 'the terminal stays there' attached_to "$(session_for claude)"
 press '\x02('
 check 'prefix ( there still switches back, as normal' main_attached
 
@@ -770,176 +656,138 @@ echo "another directory"
 t send-keys -t main: C-u "cd '$OTHER'" Enter
 wait_for in_dir "$OTHER"
 press '\x02a'
-check 'prefix a in a new directory opens the menu' screen_has 'Agents'
+check 'prefix a in a new directory opens the menu' menu_up
 press '\x1b'
 settle
 check 'escape closes it without starting anything' sessions_named claude 1
 press '\x02a'
-wait_for screen_has 'Agents'
+wait_for menu_up
 press '1'
 check 'the new directory gets its own session' sessions_named claude 2
-# Wait for its popup to attach too: keys typed while it starts are replayed
-# into it afterwards, like typeahead.
-wait_for popup_on claude
+wait_for shown claude
 
 echo "status line"
 check 'the status line counts the running agents, under a green light' status_is '#[fg=green]●#[fg=default] 2'
 ring_bell "$(t list-sessions -F '#S' | grep '^agent-claude-my_proj_x_nvim-')"
 check '... a red light for the ones waiting for you' status_is '#[fg=red]#[bold]●#[fg=default] 1#[nobold]  #[fg=green]●#[fg=default] 1'
-if command -v jq >/dev/null 2>&1; then
-  claude_says "$(t list-sessions -F '#S' | grep '^agent-claude-other-')" busy
-  check "... and a yellow one for those working, by Claude Code's own status" status_is '#[fg=red]#[bold]●#[fg=default] 1#[nobold]  #[fg=yellow]●#[fg=default] 1'
-  rm -f "$TMP/claude-agents.json"
-fi
+claude_says "$(t list-sessions -F '#S' | grep '^agent-claude-other-')" busy
+t set-option -gu @agent_popup_claude_states # asked again at once, not after 3 s
+check "... and a yellow one for those working, by Claude Code's own status" status_is '#[fg=red]#[bold]●#[fg=default] 1#[nobold]  #[fg=yellow]●#[fg=default] 1'
+rm -f "$TMP/claude-agents.json"
+t set-option -gu @agent_popup_claude_states
+check '... the shown agent read from its own pane, not its placeholder' shown claude
 
 echo "session picker"
-if ! command -v fzf >/dev/null 2>&1; then
-  echo "  skipped: fzf is not installed"
-else
-  proj_session="$(t list-sessions -F '#S' | grep '^agent-claude-my_proj_x_nvim-')"
-  other_session="$(t list-sessions -F '#S' | grep '^agent-claude-other-')"
-  press '\x02a'
-  wait_for no_popup
-  ring_bell "$proj_session"
-  claude_says "$other_session" waiting
-  open_picker
-  check 'prefix u opens the picker' screen_has 'ctrl-x: kill'
-  check 'the picker title has the chevrons' screen_has "$L Agents $R"
-  check 'it lists agents from every directory' screen_has 'my proj:x.nvim'
-  check '... including the other one' screen_has 'other'
-  check 'an agent that rang the bell since you looked is marked waiting' \
-    screen_has '● waiting  Claude Code  my proj:x.nvim'
-  if command -v jq >/dev/null 2>&1; then
-    check 'Claude Code saying it waits for you is marked waiting' \
-      screen_has '● waiting  Claude Code  other'
-    # The picker asks Claude Code again only every 3 seconds.
-    claude_says "$other_session" busy
-    WAIT=10 check '... working when it says it is busy' screen_has '● working  Claude Code  other'
-    claude_says "$other_session" idle
-    WAIT=10 check '... and idle when it says so' screen_has '● idle     Claude Code  other'
-  else
-    echo "  skipped: Claude Code's own status needs jq"
-  fi
-  rm -f "$TMP/claude-agents.json"
-  check 'the preview shows the agent screen' screen_has 'claude-standin-screen'
-  # Colours as agents with their own theme draw them: text on a background,
-  # and a row filled with a background (Copilot's text field) that carries on
-  # into the next row, where tmux doesn't repeat it.
-  tty="$(t display-message -p -t "=$proj_session:" '#{pane_tty}')"
-  printf '\033[38;5;44;48;2;11;14;20mpainted\033[0m\n' >"$tty"
-  printf '\033[48;2;49;48;54m%*scarried\033[0m\n' "$(t display-message -p -t "=$proj_session:" '#{pane_width}')" '' >"$tty"
-  check "the preview keeps an agent's colours, backgrounds too" preview_matches "$proj_session" '' '48;2;11;14;20.*painted'
-  check '... and a filled row to its end' preview_matches "$proj_session" '' '48;2;49;48;54m {50}'
-  check '... and a colour from a row above the ones that fit' preview_matches "$proj_session" 1 '48;2;49;48;54m.*carried'
-  # Count actual preview captures while fzf reloads the same idle rows.
-  # This catches accidental worker restarts on every list refresh, which a
-  # standalone preview test cannot see. The wrapper exists only here.
-  real_tmux="$(command -v tmux)"
-  {
-    printf '#!/bin/bash\n'
-    printf 'log=%q\n' "$TMP/preview-captures"
-    # shellcheck disable=SC2016 # expanded by the wrapper
-    printf '%s\n' 'if [ "$1" = capture-pane ] && [ "$2" = -eNpt ]; then echo capture >>"$log"; fi'
-    printf 'exec %q "$@"\n' "$real_tmux"
-  } >"$TMP/bin/tmux"
-  chmod +x "$TMP/bin/tmux"
-  sleep 2 # let the screen and any first full reload settle
-  : >"$TMP/preview-captures"
-  sleep 3
-  captures="$(wc -l <"$TMP/preview-captures" | tr -d ' ')"
-  rm -f "$TMP/bin/tmux"
-  check 'an unchanged preview captures at most five times in three seconds' [ "$captures" -le 5 ]
-  check '... still checking for new output' [ "$captures" -ge 1 ]
-  search "'proj:x.nvim" # exact match; fuzzy would also hit the long temp paths
-  sleep 0.3
-  press '\r'
-  check 'enter opens the chosen agent in a popup' attached_to "$proj_session"
-  check '... titled with its name' screen_has "$L Claude Code $R"
-  press '\x02a'
-  check 'prefix a dismisses an agent opened from the picker' no_popup
-  open_picker
-  check 'looking at an agent clears its bell' screen_has '● idle     Claude Code  my proj:x.nvim'
-  # The agent was just in its popup, which sized it. A line that ends in its
-  # last column shows whole in the preview (the list's first row).
-  printf '%*s\n' "$(t display-message -p -t "=$proj_session:" '#{pane_width}')" 'right-edge' \
-    >"$(t display-message -p -t "=$proj_session:" '#{pane_tty}')"
-  check "the preview is as wide as the agent's popup" screen_has 'right-edge'
-  # More than fits: the preview shows the end, and nothing over its first row
-  # (fzf's position, on fzf 0.56 and later).
-  seq -f 'fill-%g' 40 >"$(t display-message -p -t "=$proj_session:" '#{pane_tty}')"
-  wait_for screen_has 'fill-40'
-  check '... with nothing over its first row' preview_top_row_is 'fill-'
-  press '\x18'
-  check 'ctrl-x kills the highlighted agent' sessions_named claude 1
-  check '... and the list reloads without it' screen_has 'ctrl-x: kill'
-  press '\x1b'
-  check 'escape closes the picker' no_picker
-  open_picker
-  press '\r'
-  wait_for popup_on claude
-  press '\x02u'
-  check 'prefix u inside an agent popup swaps it for the picker' screen_has 'ctrl-x: kill'
-  check '... closing the agent popup' no_popup
-  press '\x03'
-  check '... and the picker takes keys' no_picker
-  # An agent that ignores the hang-up tmux sends when its session is killed,
-  # as one in the middle of a turn may. It writes its pid, which exec keeps.
-  # shellcheck disable=SC2016 # expanded by the stand-in
-  printf '%s\n' '#!/bin/sh' "trap '' HUP" 'echo $$ >"$(dirname "$0")/stubborn.pid"' 'exec sleep 600' >"$TMP/stubborn"
-  chmod +x "$TMP/stubborn"
-  t new-session -d -s agent-stubborn-x -c "$OTHER" "$TMP/stubborn" \; \
-    set-option -t '=agent-stubborn-x:' @agent_popup_agent stubborn \; \
-    set-option -t '=agent-stubborn-x:' @agent_popup_path "$OTHER"
-  wait_for test -s "$TMP/stubborn.pid"
-  open_picker
-  search "'stubborn"
-  wait_for screen_has '1/'
-  press '\x18'
-  check 'ctrl-x stops an agent even if it ignores the hang-up' process_gone "$(cat "$TMP/stubborn.pid")"
-  press '\x03'
-  wait_for no_picker
-  t kill-session -t "=$(session_for claude)"
-  press '\x02u'
-  check 'prefix u with no agents running opens the agent menu instead' menu_up
-  press '\x1b'
-  wait_for screen_lacks "$L Agents $R"
+proj_session="$(t list-sessions -F '#S' | grep '^agent-claude-my_proj_x_nvim-')"
+other_session="$(t list-sessions -F '#S' | grep '^agent-claude-other-')"
+press '\x02a'
+wait_for nothing_shown
+claude_says "$other_session" waiting
+open_picker
+check 'prefix u opens the picker' picker_up
+check 'the picker title has the chevrons' screen_has "$L Agents $R"
+check 'it lists agents from every directory' screen_has 'my proj:x.nvim'
+check '... including the other one' screen_has 'other'
+check 'an agent that rang the bell since you looked is marked waiting' \
+  screen_has '● waiting  Claude Code  my proj:x.nvim'
+WAIT=10 check 'Claude Code saying it waits for you is marked waiting' \
+  screen_has '● waiting  Claude Code  other'
+# The picker asks Claude Code again every 3 seconds.
+claude_says "$other_session" busy
+WAIT=10 check '... working when it says it is busy' screen_has '● working  Claude Code  other'
+claude_says "$other_session" idle
+WAIT=10 check '... and idle when it says so' screen_has '● idle     Claude Code  other'
+rm -f "$TMP/claude-agents.json"
+check 'the agent used last comes first, itself under the list: its own pane' \
+  [ "$(t list-panes -a -F '#{pane_floating_flag} #{@agent_popup_home}' | grep '^1 agent-' | cut -d' ' -f2)" = "$other_session" ]
+check '... showing its screen' screen_has 'claude-standin-screen'
+printf 'other-line\n' >"$(t display-message -p -t "$(agent_pane "$other_session")" '#{pane_tty}')"
+check '... live: what it writes shows at once' screen_has 'other-line'
+press '/'
+press 'proj:x'
+wait_for rows_are 1
+press '\r'
+check 'enter shows the chosen agent' shown claude
+check '... with the keyboard' [ "$(t display-message -p -t main: '#{@agent_popup_home}')" = "$proj_session" ]
+check '... titled with its name' screen_has "$L Claude Code $R"
+check '... and closes the list' screen_lacks 'j/k: move'
+press '\x02a'
+check 'prefix a hides an agent opened from the picker' nothing_shown
+open_picker
+check 'looking at an agent clears its bell' screen_has '● idle     Claude Code  my proj:x.nvim'
+press 'j' # my proj was used last now: on to the other one
+wait_for screen_has 'other-line'
+press '\x18'
+check 'ctrl-x stops the highlighted agent' sessions_named claude 1
+check '... and the list goes on without it' rows_are 1
+check '... leaving no placeholder' placeholders_left 1 # the one holding the slot
+press '\x1b'
+check 'escape closes the picker' no_picker
+check '... leaving every agent at home' placeholders_left 0
+open_picker
+press '\r'
+wait_for shown claude
+press '\x02u'
+check 'prefix u over a shown agent opens the picker' picker_up
+check '... with that agent under the list' shown claude
+press 'q'
+check '... and q closes both' no_picker
+# An agent that ignores the hang-up tmux sends when its session is killed,
+# as one in the middle of a turn may. It writes its pid, which exec keeps.
+# shellcheck disable=SC2016 # expanded by the stand-in
+printf '%s\n' '#!/bin/sh' "trap '' HUP" 'echo $$ >"$(dirname "$0")/stubborn.pid"' 'exec sleep 600' >"$TMP/stubborn"
+chmod +x "$TMP/stubborn"
+t new-session -d -s agent-stubborn-x -c "$OTHER" "$TMP/stubborn" \; \
+  set-option -t '=agent-stubborn-x:' @agent_popup_agent stubborn \; \
+  set-option -t '=agent-stubborn-x:' @agent_popup_path "$OTHER"
+wait_for test -s "$TMP/stubborn.pid"
+open_picker
+press '/'
+press 'stubborn'
+wait_for rows_are 1
+press '\x18'
+check 'ctrl-x stops an agent even if it ignores the hang-up' process_gone "$(cat "$TMP/stubborn.pid")"
+press '\x03'
+wait_for no_picker
+t kill-session -t "=$(session_for claude)"
+press '\x02u'
+check 'prefix u with no agents running opens the agent menu instead' menu_up
+press '\x1b'
+wait_for screen_lacks "$L Agents $R"
 
-  echo "agents outside the plugin"
-  t new-window -d -t main:1 -c "$OTHER" \
-    "bash -c 'echo \"Working (3s - esc to interrupt)\"; exec -a codex sleep 600'"
-  loose_pane="$(t list-panes -t main:1 -F '#{pane_id}')"
-  loose_pid="$(t list-panes -t main:1 -F '#{pane_pid}')"
-  open_picker
-  check 'an agent started by hand in a pane is listed' screen_has 'main:1.0'
-  check '... as working while it offers to interrupt' screen_has '● working  Codex'
-  press '\r'
-  check 'enter switches the terminal to its pane' client_pane_is "$loose_pane"
-  check '... and closes the picker' no_picker
-  open_picker
-  # Typing "main" keeps the agent's row and shows whether the reopened picker
-  # gets keys at all, apart from whether ctrl-x then stops the agent.
-  search 'main'
-  check 'the reopened picker gets keys' screen_has '> main'
-  press '\x18'
-  if ! check 'ctrl-x stops that agent' process_gone "$loose_pid"; then
-    echo "        the pane's process, its parent, and the picker's pid for the agent:"
-    ps -o pid=,ppid=,stat=,tty=,args= -p "$loose_pid" | sed 's/^/          /'
-    ps -o pid=,ppid=,stat=,args= -p "$(ps -o ppid= -p "$loose_pid" | tr -d ' ')" | sed 's/^/          /'
-    echo "          pane dead: $(t display-message -p -t "$loose_pane" '#{pane_dead}' 2>&1)"
-    echo "          picker row pid: $(TMUX="$SOCKET,$(t display-message -p '#{pid}'),0" \
-      "$PLUGIN/scripts/pick-session" --list | awk -F'\t' '$1 == "pane" { print $3 }')"
-  fi
-  press '\x03' # ctrl-c: typing "main" put the picker in search mode, where esc doesn't close it
-  wait_for no_picker
+echo "agents outside the plugin"
+t new-window -d -t main:1 -c "$OTHER" \
+  "bash -c 'echo \"Working (3s - esc to interrupt)\"; exec -a codex sleep 600'"
+loose_pane="$(t list-panes -t main:1 -F '#{pane_id}')"
+loose_pid="$(t list-panes -t main:1 -F '#{pane_pid}')"
+open_picker
+check 'an agent started by hand in a pane is listed' screen_has 'pane main:1.0'
+check '... as working while it offers to interrupt' screen_has '● working  Codex'
+check '... its screen copied under the list' screen_has 'Working (3s - esc to interrupt)'
+check '... its pane left where it is' [ "$(t display-message -p -t "$loose_pane" '#{pane_floating_flag} #{window_index}')" = '0 1' ]
+press '\r'
+check 'enter switches the terminal to its pane' client_pane_is "$loose_pane"
+check '... and closes the picker' no_picker
+goto select-window -t main:0
+open_picker
+press '/'
+press 'main'
+check 'the reopened picker gets keys' screen_has 'search: main'
+press '\x18'
+if ! check 'ctrl-x stops that agent' process_gone "$loose_pid"; then
+  ps -o pid=,ppid=,stat=,tty=,args= -p "$loose_pid" | sed 's/^/          /'
+fi
+press '\x03'
+wait_for no_picker
 
-  echo "live updates"
-  # A stand-in agent that counts ten times a second and says it's working,
-  # in Copilot's words, until the test creates $TMP/livebot.ask; then it
-  # clears its screen and asks for approval, as Copilot does, until the test
-  # creates $TMP/livebot.done; then it clears its screen and idles. The
-  # files, not timers, decide, so a slow machine can't miss a phase. exec -a
-  # names the process like an agent.
-  cat >"$TMP/livebot" <<'EOF'
+echo "live updates"
+# A stand-in agent that counts ten times a second and says it's working, in
+# Copilot's words, until the test creates $TMP/livebot.ask; then it clears its
+# screen and asks for approval, as Copilot does, until the test creates
+# $TMP/livebot.done; then it clears its screen and idles. The files, not
+# timers, decide, so a slow machine can't miss a phase. exec -a names the
+# process like an agent.
+cat >"$TMP/livebot" <<'EOF'
 #!/bin/sh
 dir="$(dirname "$0")"
 i=0 phase=working
@@ -961,286 +809,227 @@ while :; do
   sleep 0.1
 done
 EOF
-  t new-window -d -t main:3 -c "$PROJ" "bash -c 'exec -a copilot sh \"\$0\"' '$TMP/livebot'"
-  livebot_pane="$(t list-panes -t main:3 -F '#{pane_id}')"
-  open_picker
-  check 'a working agent is marked working' screen_has '● working  Copilot'
-  touch "$TMP/livebot.ask"
-  check '... waiting while it asks for approval' screen_has '● waiting  Copilot'
-  touch "$TMP/livebot.done"
-  check '... and idle once it stops, while the picker stays open' screen_has '● idle     Copilot'
-  first_tick="$(max_tick)"
-  check 'the preview follows the agent live' ticks_past "${first_tick:-0}"
-  if fzf_has_timer; then
-    check '... several times a second' preview_keeps_up
-    # fzf 0.59 and later show the count, and the spinner with it, only in
-    # search mode.
-    if fzf_at_least 0 59; then press '/'; fi
-    check 'the loading spinner only shows during a refresh' mostly_idle_spinner
-    if fzf_at_least 0 59; then
-      press '\x1b'
-      wait_for nav_mode # two escapes at once would read as alt-esc
-    fi
-  fi
-  press '\x1b'
-  wait_for no_picker
+t new-window -d -t main:3 -c "$PROJ" "bash -c 'exec -a copilot sh \"\$0\"' '$TMP/livebot'"
+livebot_pane="$(t list-panes -t main:3 -F '#{pane_id}')"
+open_picker
+check 'a working agent is marked working' screen_has '● working  Copilot'
+touch "$TMP/livebot.ask"
+check '... waiting while it asks for approval' screen_has '● waiting  Copilot'
+touch "$TMP/livebot.done"
+check '... and idle once it stops, while the picker stays open' screen_has '● idle     Copilot'
+first_tick="$(max_tick)"
+check 'the copy of its screen follows it live' ticks_past "${first_tick:-0}"
+check '... several times a second' preview_keeps_up
+press '\x1b'
+wait_for no_picker
 
-  if fzf_has_timer; then
-    echo "terminal in the background"
-    t set-option -s focus-events on
-    t set-option -g @agent_popup_picker_timeout 0
-    focus in
-    wait_for focused
-    open_picker
-    check 'the preview is live while the terminal is in front' preview_keeps_up
-    focus out
-    check 'tmux sees the terminal go to the background' unfocused
-    check '... and the preview stops' preview_stopped
-    check '... though the picker stays open with a timeout of 0' screen_has 'ctrl-x: kill'
-    focus in
-    check '... and goes on when the terminal comes back' preview_keeps_up
-    press '\x1b'
-    wait_for no_picker
-    t set-option -g @agent_popup_picker_timeout 2
-    open_picker
-    focus out
-    check 'the picker closes after @agent_popup_picker_timeout seconds in the background' no_picker
-    focus in
-    wait_for focused
-    # Without focus-events tmux can't tell, so the picker never pauses, even
-    # if the terminal says it went to the background.
-    t set-option -s focus-events off
-    open_picker
-    focus out
-    settle
-    check 'with focus-events off, the preview stays live' preview_keeps_up
-    check '... and the picker open' screen_has 'ctrl-x: kill'
-    focus in
-    t set-option -gu @agent_popup_picker_timeout
-    press '\x1b'
-    wait_for no_picker
-  fi
+echo "terminal in the background"
+t set-option -s focus-events on
+t set-option -g @agent_popup_picker_timeout 0
+focus in
+wait_for focused
+open_picker
+check 'the copy is live while the terminal is in front' preview_keeps_up
+focus out
+check 'tmux sees the terminal go to the background' unfocused
+check '... and the copy stops' preview_stopped
+check '... though the picker stays open with a timeout of 0' picker_up
+focus in
+check '... and goes on when the terminal comes back' preview_keeps_up
+press '\x1b'
+wait_for no_picker
+t set-option -g @agent_popup_picker_timeout 2
+open_picker
+focus out
+WAIT=8 check 'the picker closes after @agent_popup_picker_timeout seconds in the background' no_picker
+focus in
+wait_for focused
+t set-option -s focus-events off
+open_picker
+focus out
+settle
+check 'with focus-events off, the copy stays live' preview_keeps_up
+check '... and the picker open' picker_up
+focus in
+t set-option -gu @agent_popup_picker_timeout
+press '\x1b'
+wait_for no_picker
 
-  if fzf_at_least 0 46; then
-    echo "picker keys"
-    goto select-window -t main:0
-    press '\x02A'
-    wait_for screen_has 'Agents'
-    press '1'
-    wait_for popup_on claude
-    press '\x02a'
-    wait_for no_popup
-    open_picker
-    check 'the picker starts in nav mode' nav_mode
-    check '... and says which keys do what' screen_has 'j/k: move'
-    wait_for screen_has '● idle     Copilot'
-    press 'j'
-    sleep 0.3
-    press 'l'
-    check 'j then l opens the second agent' client_pane_is "$livebot_pane"
-    goto select-window -t main:0
-    open_picker
-    press 'j'
-    press 'k'
-    sleep 0.3
-    press 'l'
-    check 'k moves back up' popup_on claude
-    press '\x02a'
-    wait_for no_popup
-    open_picker
-    press '/'
-    check '/ switches to search' screen_has 'search>'
-    press "'Copilot" # exact; fuzzy would also hit the long temp paths
-    check '... which filters' screen_has '1/2'
-    press '\x1b'
-    check 'esc goes back to nav mode' nav_mode
-    check '... and keeps the filter' rows_are 1
-    if fzf_at_least 0 59; then
-      check '... which the header shows' screen_has "filter: 'Copilot"
-    fi
-    press 'q'
-    check 'q closes the picker' no_picker
-    open_picker
-    press 'x'
-    if fzf_at_least 0 59; then
-      sleep 0.3
-      check 'typing any other key leaves the input line hidden' nav_mode
-    else
-      check 'typing any other key starts a search' screen_has 'search>'
-      press '\x1b'
-      wait_for screen_has 'nav>'
-    fi
-    press 'h'
-    check 'h closes the picker' no_picker
-    open_picker
-    press 'n'
-    check 'n swaps the picker for the agent menu' menu_up
-    check '... closing the picker' no_picker
-    check "... for the pane's directory, marking what runs there" screen_has '● Claude Code'
-    press 'h'
-    check 'h in that menu goes back to the picker' screen_has 'j/k: move'
-    press 'n'
-    wait_for menu_up
-    press '2'
-    check '... and picking an agent there starts it' popup_on codex
-    check '... for that directory' in_dir "$(t display-message -p -t "=$(session_for codex):" '#{@agent_popup_path}')"
-    press '\x02u'
-    wait_for screen_has 'j/k: move'
-    press 'n'
-    check 'n in a picker opened over an agent popup: the menu for the pane under it' screen_has '● Codex'
-    press '\x1b'
-    wait_for screen_lacks "$L Agents $R"
-    t kill-session -t "=$(session_for codex)"
-  elif fzf_at_least 0 38; then
-    echo "picker keys"
-    goto select-window -t main:0
-    open_picker
-    press '\x0e'
-    check 'ctrl-n swaps the picker for the agent menu' menu_up
-    check '... closing the picker' no_picker
-    press 'h'
-    check 'h in that menu goes back to the picker' screen_has 'ctrl-n: new'
-    press '\x1b'
-    wait_for no_picker
-  else
-    echo "picker keys"
-    echo "  skipped: needs fzf 0.38 or newer"
-  fi
-  t kill-window -t main:3 # livebot; the navigation tests count windows
-fi
+echo "picker keys"
+goto select-window -t main:0
+press '\x02A'
+wait_for menu_up
+press '1'
+wait_for shown claude
+press '\x02a'
+wait_for nothing_shown
+open_picker
+check 'the picker says which keys do what' screen_has 'j/k: move'
+press 'j'
+sleep 0.3
+press 'l'
+check 'j then l opens the second agent' client_pane_is "$livebot_pane"
+goto select-window -t main:0
+open_picker
+press 'j'
+press 'k'
+sleep 0.3
+press 'l'
+check 'k moves back up' shown claude
+press '\x02a'
+wait_for nothing_shown
+open_picker
+press '/'
+check '/ starts a search' screen_has 'search: '
+press 'Copilot'
+check '... which filters' rows_are 1
+press '\x1b'
+check 'esc goes back to moving' screen_has 'j/k: move'
+check '... and keeps the filter' rows_are 1
+check '... which the header shows' screen_has 'filter: Copilot'
+press 'q'
+check 'q closes the picker' no_picker
+open_picker
+press 'h'
+check 'h closes the picker' no_picker
+open_picker
+press 'n'
+check 'n swaps the picker for the agent menu' menu_up
+check '... closing the picker' nothing_shown
+check "... for the pane's directory, marking what runs there" screen_has '● Claude Code'
+press 'h'
+check 'h in that menu goes back to the picker' picker_up
+press 'n'
+wait_for menu_up
+press '2'
+check '... and picking an agent there starts it' shown codex
+check '... for that directory' in_dir "$(t display-message -p -t "=$(session_for codex):" '#{@agent_popup_path}')"
+press '\x02u'
+wait_for picker_up
+press 'n'
+check 'n in a picker opened over a shown agent: the menu for the pane under it' screen_has '● Codex'
+press '\x1b'
+wait_for screen_lacks "$L Agents $R"
+t kill-session -t "=$(session_for codex)"
+t kill-window -t main:3 # livebot; the navigation tests count windows
+check 'the picker leaves nothing behind' placeholders_left 0
 
-echo "navigation keys"
-check 'only bound keys are wrapped' wrapped_keys 19
-load_plugin
-check 'loading the plugin again wraps nothing twice' wrapped_keys 19
-# A wrapper bound by an older version, which passed the client the popup
-# was shown on instead of the pane.
-t bind-key -T prefix n if-shell -F '#{@agent_popup_agent}' \
-  "run-shell -b \"#{q:@agent_popup_dir}/scripts/passthrough #{q:client_name} 'n' #{q:@agent_popup_host}\"" \
+echo "keys"
+check 'no key is wrapped for popups any more' [ "$(t list-keys -T prefix | grep -c scripts/passthrough)" -eq 0 ]
+# Keys an earlier version wrapped, keeping their own bindings in the
+# agent-popup-keys table: loading this one puts them back.
+t bind-key -T agent-popup-keys n next-window \; bind-key -T prefix n if-shell -F '#{@agent_popup_agent}' \
+  "run-shell -b \"#{q:@agent_popup_dir}/scripts/passthrough #{q:client_name} 'n' #{q:pane_id}\"" \
   "switch-client -T agent-popup-keys ; send-keys -K 'n'"
 load_plugin
-check "... and brings an older version's wrappers up to date" wraps_with_pane n
+prefix_n() { t list-keys -T prefix | awk '{ i = 2; if ($i == "-r") i++ } $i == "-T" && $(i + 2) == "n"'; }
+check "loading the plugin puts an earlier version's wrapped keys back" eval 'prefix_n | grep -q "next-window$"'
+check '... leaving none wrapped' [ "$(t list-keys -T prefix | grep -c scripts/passthrough)" -eq 0 ]
 t new-window -d -t main:1 2>/dev/null # exists if the picker tests ran
 t new-window -d -t main:5
 goto select-window -t main:0
-press '\x02A'
-wait_for screen_has 'Agents'
-press '1'
-wait_for popup_on claude
-press '\x02n'
-check 'prefix n inside the popup closes it' no_popup
-check '... and switches the window underneath' window_is 1
-press '\x02n'
-check 'prefix n elsewhere works as before' window_is 5
-goto select-window -t main:0
 press '\x02a'
-wait_for popup_on claude
+wait_for shown claude
+press '\x02n'
+check 'prefix n with an agent shown switches the window, as normal' window_is 1
+check '... the agent staying shown over the window it was in' shown_in claude main
+press '\x02p'
+wait_for window_is 0
 press '\x02k'
-check 'a custom binding passes through too' no_popup
-check '... with all of its commands' window_is 5
+check 'a custom binding works as before' window_is 5
 goto select-window -t main:0
-press '\x02a'
-wait_for popup_on claude
-press '\x025'
-check 'prefix 5 selects window 5 underneath' window_is 5
-check '... and the agent keeps running' has_session claude
-goto select-window -t main:0
-press '\x02a'
-wait_for popup_on claude
 press '\x02c'
-check 'prefix c inside the popup closes it' no_popup
-check '... and opens a window underneath' window_is 2
+check 'prefix c opens a window in your session' window_is 2
 check '... not in the agent session' windows_in_session claude 1
+goto select-window -t main:0
+press '\x02a'
+wait_for nothing_shown
+press '\x02a'
+wait_for shown claude
+press '\x02&'
+check 'prefix & still asks to kill the window' screen_has 'kill-window'
+check '... after sending the shown agent home' nothing_shown
+press 'n'
 settle
-check 'closing popups this way reports no errors' no_view_mode
+check 'no script output lands in the pane' no_view_mode
 
 echo "resizing"
-# frame <file>: the first popup or menu frame on the screen in <file>, as
-# "<width> <height> <column>".
+# frame <file>: the first agent or picker frame on the screen in <file>, as
+# "<width> <height> <column>"; with menu, the first menu frame.
 frame() {
-  "$PYTHON" - "$1" <<'EOF'
+  "$PYTHON" - "$1" "${2:-}" <<'EOF'
 import sys
 rows = open(sys.argv[1], encoding="utf-8").read().split("\n")
-top = next(i for i, row in enumerate(rows) if "\u256d" in row)
-x = rows[top].index("\u256d")
-bottom = next(i for i in range(top, len(rows)) if rows[i][x:x + 1] == "\u2570")
-print(rows[top].index("\u256e", x) - x + 1, bottom - top + 1, x)
+tl, tr, bl = ("╭", "╮", "╰") if sys.argv[2] == "menu" else ("┌", "┐", "└")
+top = next(i for i, row in enumerate(rows) if tl in row)
+x = rows[top].index(tl)
+bottom = next(i for i in range(top + 1, len(rows)) if rows[i][x:x + 1] == bl)
+print(rows[top].index(tr, x) - x + 1, bottom - top + 1, x)
 EOF
 }
-# frame_sized <width> <height>
 frame_sized() {
   local f
   snap && f="$(frame "$TMP/snap")" && [ "${f% *}" = "$1 $2" ]
 }
-# frame_centred <terminal width>: as tmux places a popup.
-frame_centred() {
+menu_centred() {
   local f
-  snap && f="$(frame "$TMP/snap")" && [ "${f##* }" -eq $((($1 - ${f%% *}) / 2)) ]
+  snap && f="$(frame "$TMP/snap" menu)" && [ "${f##* }" -eq $((($1 - ${f%% *}) / 2)) ]
 }
 client_sized() { [ "$(t list-clients -F '#{client_width} #{client_height}' | head -n 1)" = "$1 $2" ]; }
-# resize <width> <height>: the terminal, as dragging its window would.
 resize() {
   printf '#resize %s %s\n' "$2" "$1" >&3
   wait_for client_sized "$1" "$2"
 }
-window_sized() { [ "$(t display-message -p -t "=$(session_for "$1"):" '#{window_width} #{window_height}')" = "$2 $3" ]; }
+agent_sized() { [ "$(t display-message -p -t "$(agent_pane "$(session_for "$1")")" '#{pane_width} #{pane_height}')" = "$2 $3" ]; }
 goto select-window -t main:0
 press '\x02a'
-# Lost if the last section's popup was still closing; pressed again then.
-wait_up_to 2 popup_on claude || press '\x02a'
-check 'a popup is 90% of the terminal' frame_sized 90 27
+wait_for shown claude
+# The window is the terminal less its status line: 100x29.
+check 'a shown agent is 90% of the window' frame_sized 90 26
+check '... the agent the inside of its frame' agent_sized claude 88 24
 resize 120 40
-check 'a bigger terminal: the popup grows to 90% of it' frame_sized 108 36
-check '... the agent still in it' popup_on claude
-# The agent gets the popup's inside, less the column popup-client.py keeps.
-check '... and the size of it' window_sized claude 105 34
+check 'a bigger terminal: it grows to 90% of it' frame_sized 108 35
+check '... and so does the agent' agent_sized claude 106 33
 resize 100 30
-check 'a smaller one: it shrinks back to 90%' frame_sized 90 27
-check '... and so does the agent' window_sized claude 87 25
+check 'a smaller one: it shrinks back' frame_sized 90 26
 printf '#resize 34 110\n#resize 37 115\n' >&3
 resize 120 40
-check 'resized in steps, as by dragging: 90% of where it ends' frame_sized 108 36
-resize 100 30
-wait_for frame_sized 90 27
+check 'resized in steps, as by dragging: 90% of where it ends' frame_sized 108 35
 press '\x02a'
-wait_for no_popup
+wait_for nothing_shown
+check '... hidden, the agent keeps its size: no resize on the way home' agent_sized claude 106 33
 open_menu
 press 'g'
 press 'j' # Codex
 sleep 0.3
-resize 120 40
-settle
-check 'a menu stays up through a resize' menu_up
-check '... in the middle' frame_centred 120
-press '\r'
-check '... still on the item it was on' popup_on codex
-press '\x02a'
-wait_for no_popup
-t kill-session -t "=$(session_for codex)"
-if command -v fzf >/dev/null 2>&1; then
-  open_picker
-  resize 100 30
-  check 'the picker, too' frame_sized 90 27
-  check '... still listing the agents' screen_has '● '
-  press '\x03'
-  wait_for no_picker
-  resize 120 40
-fi
-load_plugin
-check 'the plugin, loaded again, adds no second hook' \
-  [ "$(t show-hooks -g client-resized | grep -c resize-popup)" -eq 1 ]
-t display-popup -c "$(t list-clients -F '#{client_name}' | head -n 1)" -w 20 -h 5 -b rounded 'sleep 30' &
-check 'a popup of your own' frame_sized 20 5
 resize 100 30
 settle
-check '... is left as tmux has it' frame_sized 20 5
-t display-popup -C -c "$(t list-clients -F '#{client_name}' | head -n 1)"
-wait $!
+check 'a menu stays up through a resize' menu_up
+check '... in the middle' menu_centred 100
+press '\r'
+check '... still on the item it was on' shown codex
+press '\x02a'
+wait_for nothing_shown
+t kill-session -t "=$(session_for codex)"
+# frame_wide <width>: the first frame is <width> wide (the picker's list).
+frame_wide() {
+  local f
+  snap && f="$(frame "$TMP/snap")" && [ "${f%% *}" = "$1" ]
+}
+open_picker
+resize 120 40
+check 'the picker, too: its list' frame_wide 108
+check '... and the agent under it' agent_sized claude 106 33
+check '... still listing the agents' screen_has '● '
+press '\x03'
+wait_for no_picker
+load_plugin
+check 'the plugin, loaded again, adds no second hook' \
+  [ "$(t show-hooks -g window-resized | grep -c float-resize)" -eq 1 ]
 
 echo "two terminals"
-# A second terminal on the same session, as Ghostty's quick terminal can be.
-# Each shows the agent in a popup of its own, and keys pressed in a popup act
-# on that terminal, not on whichever opened the agent last.
+# A second terminal, on a session of its own.
+t new-session -d -s second -c "$OTHER" # where the agent left runs
 mkfifo "$TMP/ctl2"
 "$PYTHON" "$ROOT/tests/pty_client.py" "$SOCK" "$TMP/ctl2" &
 CPID2=$!
@@ -1252,33 +1041,25 @@ snap2() {
   wait_for test -f "$TMP/snap2"
 }
 screen2_has() { snap2 && grep -qF -- "$1" "$TMP/snap2"; }
-screen2_lacks() { snap2 && ! grep -qF -- "$1" "$TMP/snap2"; }
-terminals_on_main() { [ "$(t list-clients -F '#{client_session}' | grep -cx main)" -eq "$1" ]; }
-popups_on() { [ "$(t list-clients -F '#{client_session}' | grep -c "^agent-$1-")" -eq "$2" ]; }
-wait_for terminals_on_main 2
+two_clients() { [ "$(t list-clients | wc -l | tr -d ' ')" -eq 2 ]; }
+wait_for two_clients
+# The second client is the tmux process the second pty_client started.
+c2="$(t list-clients -F '#{client_pid} #{client_name}' |
+  awk -v p="$(pgrep -P "$CPID2" | head -n 1)" '$1 == p { print $2 }')"
+t switch-client -c "$c2" -t second
+sleep 0.3
 goto select-window -t main:0
 press '\x02a'
-wait_for popup_on claude
+wait_for shown_in claude main
 press2 '\x02a'
-check 'a second terminal shows the agent in a popup of its own' popups_on claude 2
-press '\x02n'
-check 'prefix n closes the popup of the terminal it was pressed in' screen_lacks "$L Claude Code $R"
-check '... not the other one' screen2_has "$L Claude Code $R"
-if command -v fzf >/dev/null 2>&1; then
-  for c in $(t list-clients -F '#{client_name}'); do t display-popup -C -c "$c" 2>/dev/null; done
-  wait_for popups_on claude 0
-  goto select-window -t main:0 # prefix n moved on from it
-  settle
-  press2 '\x02a'
-  wait_for popups_on claude 1
-  press '\x02a' # the first terminal opens the agent last
-  wait_for popups_on claude 2
-  press2 '\x02u'
-  check 'prefix u opens the picker on the terminal it was pressed in' screen2_has 'ctrl-x: kill'
-  check '... leaving the other its popup' screen_has "$L Claude Code $R"
-  press2 '\x03'
-  wait_for screen2_lacks 'ctrl-x: kill'
-fi
+check 'a second terminal shows the agent over its own window' shown_in claude second
+check '... taking it from the first' not_shown_in claude main
+check '... sized for it' screen2_has "$L Claude Code $R"
+press2 '\x02u'
+check 'prefix u opens the picker on the terminal it was pressed in' screen2_has 'j/k: move'
+check '... leaving the other alone' screen_lacks 'j/k: move'
+press2 'q'
+wait_for nothing_shown
 
 echo
 if [ "$failures" -gt 0 ]; then

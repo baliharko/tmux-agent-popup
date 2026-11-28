@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Fits the agents shown in a window (floating.sh) to its new size. Run by
+# the window-resized hook (agent-popup.tmux), only for a window with one.
+#
+#   float-resize <window>
+set -u
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=floating.sh
+. "$DIR/floating.sh"
+float_query "$1"
+float_fit

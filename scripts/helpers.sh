@@ -114,30 +114,6 @@ local_agents() {
   done
 }
 
-# is_popup_client <client>
-# True when <client> is the nested client inside one of our popups. tmux
-# starts a popup's command itself. With the cursor relay, the client is one
-# process further down; its marker must match both live process IDs.
-is_popup_client() {
-  local pids pid server relay parent
-  pids="$(tmux list-clients -F "#{client_name} #{client_pid} #{pid} #{@agent_popup_relay_$1}" |
-    awk -v c="$1" '$1 == c { print $2, $3, $4 }')"
-  [ -n "$pids" ] || return 1
-  read -r pid server relay <<<"$pids"
-  parent="$(ps -o ppid= -p "$pid" | tr -d ' ')"
-  [ "$parent" != "$server" ] || return 0
-  [ "$relay" = "$pid:$parent" ] &&
-    [ "$(ps -o ppid= -p "$parent" | tr -d ' ')" = "$server" ]
-}
-
-# popup_host <client> <pane>
-# The client that the agent popup whose own client is <client> is shown on,
-# as the popup noted when it opened (attach-agent); <pane> is the agent's.
-# Nothing for a popup opened by an older version.
-popup_host() {
-  tmux display-message -p -t "$2" "#{@agent_popup_host_$1}"
-}
-
 # client_size <client>
 # Sets SIZE to <client>'s terminal size, "<width> <height>", or nothing if
 # it's gone. Not from display-message -p -c: unless the current session is
@@ -150,24 +126,13 @@ client_size() {
   done < <(tmux list-clients -F '#{client_name} #{client_width} #{client_height}')
 }
 
-# attached_client <name>
-# True when a client of that name is attached right now.
-attached_client() {
-  [ -n "$1" ] && tmux list-clients -F '#{client_name}' | grep -qxF "$1"
-}
-
 # leave_agent_session <client> <pane>
-# Returns false unless the key was pressed in an agent session. Inside the
-# popup it detaches the popup's client, which closes the popup; the agent keeps
-# running. A normal client that switched to the session (e.g. with prefix s)
-# only gets a message, since detaching it would drop the terminal out of tmux.
+# Returns false unless the key was pressed in an agent's own session, which
+# a terminal reaches only by switching to it (prefix s, say): then it shows
+# a message. A shown agent floats in your window, outside its session.
 leave_agent_session() {
   [ -n "$(tmux display-message -p -t "$2" '#{@agent_popup_agent}')" ] || return 1
-  if is_popup_client "$1"; then
-    tmux detach-client -t "$1"
-  else
-    tmux display-message -c "$1" 'agent-popup: already in an agent session'
-  fi
+  tmux display-message -c "$1" 'agent-popup: already in an agent session'
 }
 
 # agent_sessions
@@ -182,67 +147,6 @@ leave_agent_session() {
 AGENT_SESSIONS_FORMAT='#{@agent_popup_agent}:#{session_name}:#{?session_last_attached,#{session_last_attached},0}:#{session_attached}:#{pane_tty}:#{window_bell_flag}:#{@agent_popup_number}:#{@agent_popup_path}'
 agent_sessions() {
   tmux list-sessions -F "$AGENT_SESSIONS_FORMAT" | awk -F: '$1 != ""'
-}
-
-# dir_sessions <dir>
-# The agent sessions for <dir>, most recently attached first: a line each,
-# "<agent> <session>".
-dir_sessions() {
-  agent_sessions |
-    AGENT_DIR="$1" awk -F: '
-      { dir = $0; for (i = 1; i <= 7; i++) sub(/^[^:]*:/, "", dir) }
-      dir == ENVIRON["AGENT_DIR"] { print $3 "\t" $1 " " $2 }' |
-    sort -rn | cut -f2
-}
-
-# terminal_colours <client>
-# The default colours of <client>'s terminal as a tmux style, e.g.
-# "fg=#dcd7ba,bg=#1f1f28", or nothing if the terminal doesn't say. Learned,
-# with its palette (terminal_palette), by probe-colours (next to this file)
-# in a background window of the client's session, and cached in
-# @agent_popup_colours and @agent_popup_palette until the plugin is loaded
-# again. The window's status-line entry is made blank in the same command
-# that creates it, so it never shows.
-#
-# Only for a terminal that tmux draws RGB colours on: on others tmux would
-# round them to the nearest of 256, and the agent's background wouldn't
-# match yours.
-terminal_colours() {
-  local style session features
-  style="$(tmux show-option -gqv @agent_popup_colours)"
-  if [ -z "$style" ]; then
-    read -r session features <<<"$(tmux list-clients -F '#{client_name} #{client_session} #{client_termfeatures}' |
-      awk -v c="$1" '$1 == c { print $2, $3; exit }')"
-    [ -n "$session" ] || return 0
-    case ",$features," in
-    *,RGB,*) ;;
-    *)
-      tmux set-option -g @agent_popup_palette none \; set-option -g @agent_popup_colours none
-      return 0
-      ;;
-    esac
-    # shellcheck disable=SC2016 # expanded by the window's shell
-    tmux new-window -d -t "=$session:" -n agent-popup-probe \
-      -e "AGENT_POPUP_PROBE=$(dirname "${BASH_SOURCE[0]}")/probe-colours" \
-      'exec "$AGENT_POPUP_PROBE"' \; \
-      set-option -w -t "=${session}:agent-popup-probe" window-status-format '' \; \
-      set-option -w -t "=${session}:agent-popup-probe" window-status-current-format ''
-    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-      style="$(tmux show-option -gqv @agent_popup_colours)"
-      [ -n "$style" ] && break
-      sleep 0.05
-    done
-  fi
-  [ "$style" = none ] || printf '%s' "$style"
-}
-
-# terminal_palette
-# The terminal's first 16 colours, "#rrggbb" separated by spaces, or nothing
-# if it didn't say. Learned by terminal_colours, which has to come first.
-terminal_palette() {
-  local palette
-  palette="$(tmux show-option -gqv @agent_popup_palette)"
-  [ "$palette" = none ] || printf '%s' "$palette"
 }
 
 # titled <text>
@@ -511,24 +415,6 @@ show_menu() {
   # shellcheck disable=SC2034 # for the caller
   [ ! -f "$file.choice" ] || IFS= read -r MENU_CHOICE <"$file.choice"
   rm -f "$file" "$file.choice" "$file.at"
-}
-
-# show_agent_popup <client> <session> <title>
-# An agent's <session> in a popup on <client>, attached by attach-agent, next
-# to this file. Blocks until it closes. The popup's command finds the script
-# through the environment, so the install path needs no quoting for whatever
-# shell runs it.
-show_agent_popup() {
-  local attach command
-  attach="$(dirname "${BASH_SOURCE[0]}")/attach-agent"
-  # shellcheck disable=SC2016 # expanded by the popup's shell
-  command='exec "$AGENT_POPUP_ATTACH"'
-  if command -v python3 >/dev/null 2>&1; then
-    # shellcheck disable=SC2016
-    command='exec python3 "${AGENT_POPUP_ATTACH%/*}/popup-client.py" "$AGENT_POPUP_ATTACH"'
-  fi
-  show_popup "$1" "$3" -e "AGENT_POPUP_ATTACH=$attach" \
-    -e "AGENT_POPUP_SESSION=$2" -e "AGENT_POPUP_HOST=$1" -E "$command"
 }
 
 # session_name <agent> <dir>

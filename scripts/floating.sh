@@ -1,0 +1,273 @@
+#!/usr/bin/env bash
+# Showing an agent as a floating pane (tmux 3.8). Sourced, after helpers.sh.
+#
+# An agent runs in a pane of its own session, as before. To show it, the
+# plugin opens a placeholder floating pane in the window the key was pressed
+# in, sized and placed like the popup was, and swaps the agent's pane with
+# it: the agent's pane floats over the window, drawn by tmux like any other
+# pane, and the placeholder holds the agent's place in its session, which a
+# session without a pane would not survive. Hiding swaps them back and
+# closes the placeholder.
+#
+# The agent's home window is kept at the floating pane's size, so moving the
+# pane never resizes the agent.
+#
+# Each takes two tmux calls: float_query reads everything, and one call
+# changes it, so the agent is never left half moved.
+#
+# Pane options, which move with the pane:
+#   @agent_popup_home          on a shown agent: its session
+#   @agent_popup_return        on a shown agent: the pane that was active
+#   @agent_popup_title         on a shown agent: its frame's title
+#   @agent_popup_placeholder_for  on a placeholder: the agent's pane id
+# Session option @agent_popup_used orders sessions by use: the value of the
+# global counter @agent_popup_seq when the session was last shown.
+
+# float_fields <line> <count>
+# Splits <line> at single spaces into FIELD1 to FIELD<count>; the last takes
+# the rest, spaces and all (a directory). In memory: bash 3.2 reads a pipe or
+# here-string a byte at a time, through a temporary file.
+float_fields() {
+  local line="$1" i=1
+  while [ "$i" -lt "$2" ]; do
+    eval "FIELD$i=\${line%% *}"
+    line="${line#* }"
+    i=$((i + 1))
+  done
+  eval "FIELD$2=\$line"
+}
+
+# float_query <pane>
+# One tmux call. Sets IN_AGENT (1 if <pane> is in an agent's own session),
+# WINDOW, WSESSION, WW and WH (<pane>'s window, its session and size), PANE_DIR (the pane's
+# directory), OPT_W, OPT_H, BORDER and BSTYLE (the frame's options), SHOWN
+# (the agents shown in the window, a line each: "<pane> <session> <width>
+# <height> <return pane>") and SESSIONS (every agent session, a line each:
+# "<used> <agent> <session> <pane> <placeholder for> <labelled> <dir>",
+# where <pane> is the session's pane, a placeholder while the agent is
+# shown).
+float_query() {
+  local out line
+  SHOWN='' SESSIONS=''
+  out="$(tmux display-message -p -t "$1" "W #{?@agent_popup_agent,1,0} #{window_id} #{session_id} #{window_width} #{window_height} \
+#{?@agent_popup_width,#{@agent_popup_width},90%%} #{?@agent_popup_height,#{@agent_popup_height},90%%} \
+#{?@agent_popup_border,#{@agent_popup_border},rounded} \
+#{?@agent_popup_border_style,#{@agent_popup_border_style},fg=green} #{pane_current_path}" \; \
+    list-panes -t "$1" -f '#{@agent_popup_home}' \
+    -F 'F #{pane_id} #{@agent_popup_home} #{pane_width} #{pane_height} #{@agent_popup_return}' \; \
+    list-sessions -f '#{@agent_popup_agent}' \
+    -F 'S #{?@agent_popup_used,#{@agent_popup_used},0} #{@agent_popup_agent} #{session_name} #{pane_id} #{?@agent_popup_placeholder_for,#{@agent_popup_placeholder_for},-} #{?@agent_popup_label,1,0} #{@agent_popup_path}')"
+  out+=$'\n'
+  while [ -n "$out" ]; do
+    line="${out%%$'\n'*}" out="${out#*$'\n'}"
+    case "$line" in
+    'W '*)
+      float_fields "${line#W }" 10
+      IN_AGENT="$FIELD1" WINDOW="$FIELD2" WSESSION="$FIELD3" WW="$FIELD4" WH="$FIELD5"
+      OPT_W="$FIELD6" OPT_H="$FIELD7" BORDER="$FIELD8" BSTYLE="$FIELD9" PANE_DIR="$FIELD10"
+      ;;
+    'F '*) SHOWN+="${line#F }"$'\n' ;;
+    'S '*) SESSIONS+="${line#S }"$'\n' ;;
+    esac
+  done
+}
+
+# float_each <lines> <count> <function>
+# Calls <function> with FIELD1 to FIELD<count> set, for each line; stops
+# when it returns 0.
+float_each() {
+  local rest="$1"
+  while [ -n "$rest" ]; do
+    float_fields "${rest%%$'\n'*}" "$2"
+    rest="${rest#*$'\n'}"
+    "$3" && return 0
+  done
+  return 1
+}
+
+# float_session <session>
+# Sets AGENT_PANE (the agent's pane, wherever it is) and PLACEHOLDER (its
+# placeholder, or nothing when it's at home), from SESSIONS.
+float_session() {
+  AGENT_PANE='' PLACEHOLDER='' WANTED="$1"
+  float_each "$SESSIONS" 7 float_session_match
+}
+float_session_match() {
+  [ "$FIELD3" = "$WANTED" ] || return 1
+  if [ "$FIELD5" = - ]; then
+    AGENT_PANE="$FIELD4"
+  else
+    AGENT_PANE="$FIELD5" PLACEHOLDER="$FIELD4"
+  fi
+}
+
+# float_hide <agent pane> <session> <width> <height> <return pane>
+# Puts a shown agent back in its session and closes its placeholder; focus
+# goes back to <return pane>. Needs SESSIONS.
+float_hide() {
+  local back=()
+  float_session "$2" && [ -n "$PLACEHOLDER" ] || return 0
+  case "$5" in %*) back=(\; select-pane -t "$5") ;; esac
+  # The home window takes the agent's present size first: no resize.
+  tmux resize-window -t "=$2:" -x "$3" -y "$4" \; \
+    swap-pane -d -s "$1" -t "$PLACEHOLDER" \; \
+    kill-pane -t "$PLACEHOLDER" \; \
+    set-option -pu -t "$1" @agent_popup_home \; \
+    set-option -pu -t "$1" @agent_popup_return \; \
+    set-option -pu -t "$1" @agent_popup_title ${back[@]+"${back[@]}"} 2>/dev/null || :
+}
+
+# float_hide_shown
+# Hides the agents float_query found shown in the window. Fails if none.
+float_hide_shown() {
+  [ -n "$SHOWN" ] || return 1
+  float_each "$SHOWN" 5 float_hide_one
+  return 0
+}
+float_hide_one() {
+  float_hide "$FIELD1" "$FIELD2" "$FIELD3" "$FIELD4" "$FIELD5"
+  return 1 # on to the next
+}
+
+# float_recent <dir> [<agent>]
+# Sets RECENT to the agent session used last in <dir> (of <agent>, if
+# given), from SESSIONS, or nothing; RECENT_AGENT to its agent,
+# RECENT_LABELLED to 1 if it has a label.
+float_recent() {
+  RECENT='' RECENT_AGENT='' RECENT_LABELLED='' WANTED="$1" WANTED_AGENT="${2:-}" BEST=-1
+  float_each "$SESSIONS" 7 float_recent_match || :
+}
+float_recent_match() {
+  if [ "$FIELD7" = "$WANTED" ] && [ "$FIELD1" -gt "$BEST" ] &&
+    { [ -z "$WANTED_AGENT" ] || [ "$FIELD2" = "$WANTED_AGENT" ]; }; then
+    BEST="$FIELD1" RECENT="$FIELD3" RECENT_AGENT="$FIELD2" RECENT_LABELLED="$FIELD6"
+  fi
+  return 1
+}
+
+# float_size
+# Sets FLOAT_W, FLOAT_H, FLOAT_X and FLOAT_Y to a shown agent's frame in a
+# window of WW x WH: @agent_popup_width x @agent_popup_height, centred.
+float_size() {
+  local w="$OPT_W" h="$OPT_H"
+  case "$w" in *%) w=$((WW * ${w%\%} / 100)) ;; esac
+  case "$h" in *%) h=$((WH * ${h%\%} / 100)) ;; esac
+  [ "$w" -le "$WW" ] || w="$WW"
+  [ "$h" -le "$WH" ] || h="$WH"
+  [ "$w" -ge 10 ] || w=10
+  [ "$h" -ge 5 ] || h=5
+  FLOAT_W="$w" FLOAT_H="$h" FLOAT_X=$(((WW - w) / 2)) FLOAT_Y=$(((WH - h) / 2))
+}
+
+# float_fit
+# Fits the agents float_query found shown in the window, and the picker's
+# slot and list, to the window's present size, after a resize.
+float_fit() {
+  local pane top
+  float_size
+  [ -z "$SHOWN" ] || float_each "$SHOWN" 5 float_fit_one || :
+  # The picker's slot, while it shows no agent, and its list, over the top.
+  while read -r pane top; do
+    case "$top" in
+    slot) FIELD1="$pane" float_fit_one ;;
+    # Its row is the picker's to choose (agents.py, place).
+    list) tmux resize-pane -t "$pane" -x "$FLOAT_W" \; \
+      move-pane -t "$pane" -X "$FLOAT_X" 2>/dev/null || : ;;
+    esac
+  done < <(tmux list-panes -t "$WINDOW" -F '#{pane_id} #{?@agent_popup_placeholder_for,slot,#{?@agent_popup_list,list,}}')
+}
+float_fit_one() {
+  # A floating pane's size, like new-pane's, includes its frame.
+  tmux resize-pane -t "$FIELD1" -x "$FLOAT_W" -y "$FLOAT_H" \; \
+    move-pane -t "$FIELD1" -X "$FLOAT_X" -Y "$FLOAT_Y" 2>/dev/null || :
+  return 1
+}
+
+# float_show <session> <pane>
+# Shows the agent of <session> floating over <pane>'s window, focused,
+# after float_query <pane>. One shown elsewhere moves here. Titled with the
+# session's @agent_popup_label (open-agent sets it).
+float_show() {
+  local session="$1" pane="$2" w h lines
+  # One agent shown per window: one shown here goes home first, and focus
+  # comes back to the pane under it, not to that agent.
+  if [ -n "$SHOWN" ]; then
+    float_fields "${SHOWN%%$'\n'*}" 5
+    case "$FIELD5" in %*) pane="$FIELD5" ;; esac
+    float_hide_shown
+    float_query "$pane"
+  fi
+  float_session "$session" || return 1
+  if [ -n "$PLACEHOLDER" ]; then
+    # Shown somewhere: put it back first. Its size is the home window's.
+    float_fields "$(tmux display-message -p -t "$AGENT_PANE" '#{pane_width} #{pane_height}')" 2
+    float_hide "$AGENT_PANE" "$session" "$FIELD1" "$FIELD2" ''
+    PLACEHOLDER=''
+  fi
+  float_size
+  w="$FLOAT_W" h="$FLOAT_H"
+  # Pane borders have no "rounded" (popup borders do).
+  lines="$BORDER"
+  [ "$lines" != rounded ] || lines=single
+  # The new pane becomes the window's active one, so "$WINDOW" is it until
+  # the swap. The counter orders sessions by use without asking the clock.
+  tmux set-option -w -t "=$session:" window-size manual \; \
+    resize-window -t "=$session:" -x $((w - 2)) -y $((h - 2)) \; \
+    new-pane -t "$WINDOW" -x "$w" -y "$h" -X $(((WW - w) / 2)) -Y $(((WH - h) / 2)) \
+    -B "$lines" -S "$BSTYLE" -R "$BSTYLE" 'exec sleep 2147483647' \; \
+    set-option -p -t "$WINDOW" @agent_popup_placeholder_for "$AGENT_PANE" \; \
+    set-option -p -t "$AGENT_PANE" @agent_popup_home "$session" \; \
+    set-option -p -t "$AGENT_PANE" pane-border-lines "$lines" \; \
+    set-option -p -t "$AGENT_PANE" pane-border-style "$BSTYLE" \; \
+    set-option -p -t "$AGENT_PANE" pane-active-border-style "$BSTYLE" \; \
+    set-option -p -t "$AGENT_PANE" remain-on-exit off \; \
+    set-option -p -t "$AGENT_PANE" @agent_popup_return "$pane" \; \
+    set-option -p -F -t "$AGENT_PANE" @agent_popup_title \
+    $'\356\202\263 #{?@agent_popup_label,#{@agent_popup_label},#{@agent_popup_agent}} \356\202\261' \; \
+    set-option -gF @agent_popup_seq '#{e|+:#{?@agent_popup_seq,#{@agent_popup_seq},0},1}' \; \
+    set-option -F -t "=$session:" @agent_popup_used '#{@agent_popup_seq}' \; \
+    set-option -w -t "$WINDOW" pane-border-status top-floating \; \
+    set-option -w -t "$WINDOW" pane-border-format \
+    '#{?@agent_popup_title,#{@agent_popup_title},#{pane_title}}' \; \
+    swap-pane -d -s "$AGENT_PANE" -t "$WINDOW" \; \
+    select-pane -t "$AGENT_PANE" \; \
+    kill-session -C -t "=$session"
+}
+
+# float_create <session> <pane> <dir> <command> [<tmux command>...]
+# Starts an agent in a new session, shown floating over <pane>'s window from
+# the start: an agent asks the terminal for its colours as it starts, and
+# tmux answers only for a pane in a window a terminal shows. The session gets
+# the placeholder. The tmux commands (each after a ";") go in the same call,
+# for the session's options. Sets CREATED to the agent's pane, after
+# float_query <pane>.
+float_create() {
+  local session="$1" pane="$2" dir="$3" cmd="$4" lines
+  shift 4
+  CREATED=''
+  if [ -n "$SHOWN" ]; then
+    float_fields "${SHOWN%%$'\n'*}" 5
+    case "$FIELD5" in %*) pane="$FIELD5" ;; esac
+    float_hide_shown
+    float_query "$pane"
+  fi
+  float_size
+  lines="$BORDER"
+  [ "$lines" != rounded ] || lines=single
+  CREATED="$(tmux new-session -d -s "$session" -c "$dir" -x $((FLOAT_W - 2)) -y $((FLOAT_H - 2)) \
+    'exec sleep 2147483647' \; \
+    set-option -w -t "=$session:" window-size manual "$@" \; \
+    new-pane -P -F '#{pane_id}' -t "$WINDOW" -c "$dir" -x "$FLOAT_W" -y "$FLOAT_H" \
+    -X "$FLOAT_X" -Y "$FLOAT_Y" -B "$lines" -S "$BSTYLE" -R "$BSTYLE" "$cmd")" || return 1
+  tmux set-option -p -t "=$session:" @agent_popup_placeholder_for "$CREATED" \; \
+    set-option -p -t "$CREATED" @agent_popup_home "$session" \; \
+    set-option -p -t "$CREATED" remain-on-exit off \; \
+    set-option -p -t "$CREATED" @agent_popup_return "$pane" \; \
+    set-option -p -t "$CREATED" @agent_popup_title \
+    "$(printf '\356\202\263 %s \356\202\261' "$(tmux display-message -p -t "=$session:" '#{@agent_popup_label}')")" \; \
+    set-option -gF @agent_popup_seq '#{e|+:#{?@agent_popup_seq,#{@agent_popup_seq},0},1}' \; \
+    set-option -F -t "=$session:" @agent_popup_used '#{@agent_popup_seq}' \; \
+    set-option -w -t "$WINDOW" pane-border-status top-floating \; \
+    set-option -w -t "$WINDOW" pane-border-format \
+    '#{?@agent_popup_title,#{@agent_popup_title},#{pane_title}}' 2>/dev/null || CREATED=''
+}

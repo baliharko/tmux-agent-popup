@@ -31,8 +31,19 @@ PALETTE = [b"rgb:1%x1%x/2%x2%x/3%x3%x" % ((n,) * 6) for n in range(16)]
 COLOUR_QUERY = re.compile(rb"\033\](1[01]|4;(\d+));\?(\007|\033\\)")
 
 
+# tmux asks the terminal what it is when it attaches: device attributes,
+# primary and secondary, its version, and whether its theme is dark or light.
+# A terminal answers (this one: dark). Until it has, tmux reads a lone esc as
+# the possible start of an answer and holds it back for half a second.
+TERMINAL_QUERY = re.compile(rb"\033\[([>?]?)0?(c|q|996n)")
+ANSWERS = {(b"", b"c"): b"\033[?62;22c", (b">", b"c"): b"\033[>0;10;1c",
+           (b">", b"q"): b"\033P>|pty_client 1.0\033\\",
+           (b"?", b"996n"): b"\033[?997;1n"}
+MODE_QUERY = re.compile(rb"\033\[\?(\d+)\$p")
+
+
 class Screen(pyte.Screen):
-    # tmux sends terminal queries pyte can't answer; ignore them.
+    # Answered above, from the raw output: pyte doesn't tell the queries apart.
     def report_device_status(self, *args, **kwargs):
         pass
 
@@ -78,6 +89,15 @@ def main():
                     colour = FG if query.group(1) == b"10" else BG
                 os.write(fd, b"\033]" + query.group(1) + b";" + colour + query.group(3))
             seen = COLOUR_QUERY.sub(b"", seen)
+            for query in TERMINAL_QUERY.finditer(seen):
+                answer = ANSWERS.get((query.group(1), query.group(2)))
+                if answer:
+                    os.write(fd, answer)
+            seen = TERMINAL_QUERY.sub(b"", seen)
+            # Mode queries (DECRQM), e.g. synchronized output: supported, off.
+            for query in MODE_QUERY.finditer(seen):
+                os.write(fd, b"\033[?" + query.group(1) + b";2$y")
+            seen = MODE_QUERY.sub(b"", seen)
         if ctl in ready:
             buf += os.read(ctl, 4096)
             while b"\n" in buf:
