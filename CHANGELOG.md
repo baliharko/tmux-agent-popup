@@ -10,12 +10,14 @@
   (half the frames, gaps of a quarter second). Showing an agent takes about
   100 ms instead of 450. This needs tmux 3.8; on older tmux, use 0.2.
 
-- The picker (`prefix u`) is the plugin's own, no longer fzf. The selected
-  agent shows under the list as itself, live, and moving to another takes a
-  few milliseconds (it took about 200 ms, and the preview then updated five
-  times a second). It reads agents' states only when tmux says they were
-  active, and starts no programs as you move. Python 3 is needed now, for the
-  picker and the status line; fzf and jq aren't.
+- The picker (`prefix u`) is the plugin's own, no longer fzf: one box in
+  the place of a shown agent, the selected agent's screen above the list.
+  The preview follows the agent up to 60 times a second, redrawing only
+  what changed (fzf's updated five times a second, in 200 ms steps), and
+  moving to another agent shows it in about 25 ms instead of 200. It reads
+  agents' states only when tmux says they were active, and starts no
+  programs as you move. It opens in about 75 ms. Python 3 is needed now,
+  for the picker and the status line; fzf and jq aren't.
 
 - New agents start already shown, so tmux answers their colour questions
   from your terminal. The colour probe, `@agent_popup_transparent` and the

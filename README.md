@@ -102,14 +102,12 @@ model, if you like.
 you started yourself in an ordinary pane. With no agent running, it brings
 up the agent menu instead, as `prefix A` does.
 
-The list floats where agents are shown, and the selected agent shows with
-it: the agent itself, moved into place, live as it works. Moving through the
-list moves agents in and out, so nothing is captured or redrawn by the
-plugin, and switching takes a few milliseconds. The list sits just below
-the agent's output, or over the top of a full screen, whose newest lines and
-input are at the bottom. An agent you started yourself stays in its pane;
-the picker shows a copy of its screen instead, which follows it ten times a
-second.
+The picker takes the place of a shown agent: one box, the selected agent's
+screen at the top and the list below. An agent shown in the window goes
+home while it's open. The preview follows the agent as it works, redrawing
+only what changed, as often as 60 times a second; it starts no programs as
+you move or as agents write. Opening an agent closes the picker and shows
+the agent itself in its place.
 
 ```
 ● waiting  Claude Code  api                  ~/dev/api

@@ -9,3 +9,5 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$DIR/floating.sh"
 float_query "$1"
 float_fit
+# run-shell shows a failure in the active pane, which then takes no keys.
+exit 0

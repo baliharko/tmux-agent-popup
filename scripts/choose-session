@@ -1,15 +1,26 @@
 #!/usr/bin/env bash
-# The agent picker (agents.py), as prefix u starts it (agent-popup.tmux):
-# for the agent menu's h, which goes back to it.
+# What prefix u does when no agent session runs (agent-popup.tmux), and the
+# agent menu's way back to the picker (h): the picker (agents.py) if any
+# agent runs, started by hand included, otherwise the agent menu, to start
+# one.
 #
 #   choose-session <client> <pane>
 set -u
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=helpers.sh
+. "$DIR/helpers.sh"
 client="$1" pane="$2"
 if ! command -v python3 >/dev/null 2>&1; then
   tmux display-message -c "$client" 'agent-popup: the picker needs python3'
   exit 0
 fi
+python3 "$DIR/agentstate.py" --any || exec "$DIR/choose-agent" "$client" "$pane"
+w="$(get_option @agent_popup_width 90%)" h="$(get_option @agent_popup_height 90%)"
+case "$w" in *%) ;; *) w=90% ;; esac # agents.py fits the rest
+case "$h" in *%) ;; *) h=90% ;; esac
 tmux set-option -w -t "$pane" @agent_popup_picker_client "$client" \; \
   set-option -w -t "$pane" @agent_popup_picker_pane "$pane" \; \
-  new-pane -t "$pane" -x 90% -y 5 -X 5% -Y 5% python3 "$DIR/agents.py"
+  new-pane -t "$pane" -x "$w" -y "$h" -X "$(((100 - ${w%\%}) / 2))%" -Y "$(((100 - ${h%\%}) / 2))%" \
+  python3 "$DIR/agents.py"
+# run-shell shows a failure in the active pane, which then takes no keys.
+exit 0

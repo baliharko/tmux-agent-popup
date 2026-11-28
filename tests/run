@@ -698,9 +698,8 @@ WAIT=10 check '... working when it says it is busy' screen_has '● working  Cla
 claude_says "$other_session" idle
 WAIT=10 check '... and idle when it says so' screen_has '● idle     Claude Code  other'
 rm -f "$TMP/claude-agents.json"
-check 'the agent used last comes first, itself under the list: its own pane' \
-  [ "$(t list-panes -a -F '#{pane_floating_flag} #{@agent_popup_home}' | grep '^1 agent-' | cut -d' ' -f2)" = "$other_session" ]
-check '... showing its screen' screen_has 'claude-standin-screen'
+check 'the picker is one box: nothing else floats' [ "$(t list-panes -a -F '#{pane_floating_flag}' | grep -c 1)" -eq 1 ]
+check '... with the screen of the agent used last above the list' screen_has 'claude-standin-screen'
 printf 'other-line\n' >"$(t display-message -p -t "$(agent_pane "$other_session")" '#{pane_tty}')"
 check '... live: what it writes shows at once' screen_has 'other-line'
 press '/'
@@ -720,7 +719,7 @@ wait_for screen_has 'other-line'
 press '\x18'
 check 'ctrl-x stops the highlighted agent' sessions_named claude 1
 check '... and the list goes on without it' rows_are 1
-check '... leaving no placeholder' placeholders_left 1 # the one holding the slot
+check '... leaving no placeholder' placeholders_left 0
 press '\x1b'
 check 'escape closes the picker' no_picker
 check '... leaving every agent at home' placeholders_left 0
@@ -729,9 +728,13 @@ press '\r'
 wait_for shown claude
 press '\x02u'
 check 'prefix u over a shown agent opens the picker' picker_up
-check '... with that agent under the list' shown claude
+check '... in its place: the agent goes home' not_shown_in claude main
+check '... and shows in the preview' screen_has 'claude-standin-screen'
+# A hook script that fails shows the failure in the active pane, the
+# picker's, which then takes no keys.
+check '... with no script output in any pane' no_view_mode
 press 'q'
-check '... and q closes both' no_picker
+check '... and q closes the picker' no_picker
 # An agent that ignores the hang-up tmux sends when its session is killed,
 # as one in the middle of a turn may. It writes its pid, which exec keeps.
 # shellcheck disable=SC2016 # expanded by the stand-in
@@ -763,7 +766,7 @@ loose_pid="$(t list-panes -t main:1 -F '#{pane_pid}')"
 open_picker
 check 'an agent started by hand in a pane is listed' screen_has 'pane main:1.0'
 check '... as working while it offers to interrupt' screen_has '● working  Codex'
-check '... its screen copied under the list' screen_has 'Working (3s - esc to interrupt)'
+check '... its screen in the preview' screen_has 'Working (3s - esc to interrupt)'
 check '... its pane left where it is' [ "$(t display-message -p -t "$loose_pane" '#{pane_floating_flag} #{window_index}')" = '0 1' ]
 press '\r'
 check 'enter switches the terminal to its pane' client_pane_is "$loose_pane"
@@ -818,7 +821,7 @@ check '... waiting while it asks for approval' screen_has '● waiting  Copilot'
 touch "$TMP/livebot.done"
 check '... and idle once it stops, while the picker stays open' screen_has '● idle     Copilot'
 first_tick="$(max_tick)"
-check 'the copy of its screen follows it live' ticks_past "${first_tick:-0}"
+check 'the preview follows it live' ticks_past "${first_tick:-0}"
 check '... several times a second' preview_keeps_up
 press '\x1b'
 wait_for no_picker
@@ -829,10 +832,10 @@ t set-option -g @agent_popup_picker_timeout 0
 focus in
 wait_for focused
 open_picker
-check 'the copy is live while the terminal is in front' preview_keeps_up
+check 'the preview is live while the terminal is in front' preview_keeps_up
 focus out
 check 'tmux sees the terminal go to the background' unfocused
-check '... and the copy stops' preview_stopped
+check '... and the preview stops' preview_stopped
 check '... though the picker stays open with a timeout of 0' picker_up
 focus in
 check '... and goes on when the terminal comes back' preview_keeps_up
@@ -848,7 +851,7 @@ t set-option -s focus-events off
 open_picker
 focus out
 settle
-check 'with focus-events off, the copy stays live' preview_keeps_up
+check 'with focus-events off, the preview stays live' preview_keeps_up
 check '... and the picker open' picker_up
 focus in
 t set-option -gu @agent_popup_picker_timeout
@@ -1011,15 +1014,9 @@ check '... still on the item it was on' shown codex
 press '\x02a'
 wait_for nothing_shown
 t kill-session -t "=$(session_for codex)"
-# frame_wide <width>: the first frame is <width> wide (the picker's list).
-frame_wide() {
-  local f
-  snap && f="$(frame "$TMP/snap")" && [ "${f%% *}" = "$1" ]
-}
 open_picker
 resize 120 40
-check 'the picker, too: its list' frame_wide 108
-check '... and the agent under it' agent_sized claude 106 33
+check 'the picker, too' frame_sized 108 35
 check '... still listing the agents' screen_has '● '
 press '\x03'
 wait_for no_picker

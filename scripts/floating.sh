@@ -160,21 +160,16 @@ float_size() {
 }
 
 # float_fit
-# Fits the agents float_query found shown in the window, and the picker's
-# slot and list, to the window's present size, after a resize.
+# Fits the agents float_query found shown in the window, and the picker, to
+# the window's present size, after a resize.
 float_fit() {
   local pane top
   float_size
   [ -z "$SHOWN" ] || float_each "$SHOWN" 5 float_fit_one || :
-  # The picker's slot, while it shows no agent, and its list, over the top.
-  while read -r pane top; do
-    case "$top" in
-    slot) FIELD1="$pane" float_fit_one ;;
-    # Its row is the picker's to choose (agents.py, place).
-    list) tmux resize-pane -t "$pane" -x "$FLOAT_W" \; \
-      move-pane -t "$pane" -X "$FLOAT_X" 2>/dev/null || : ;;
-    esac
-  done < <(tmux list-panes -t "$WINDOW" -F '#{pane_id} #{?@agent_popup_placeholder_for,slot,#{?@agent_popup_list,list,}}')
+  # The picker, which is where a shown agent would be.
+  while read -r pane list; do
+    [ "$list" != on ] || FIELD1="$pane" float_fit_one
+  done < <(tmux list-panes -t "$WINDOW" -F '#{pane_id} #{@agent_popup_list}')
 }
 float_fit_one() {
   # A floating pane's size, like new-pane's, includes its frame.

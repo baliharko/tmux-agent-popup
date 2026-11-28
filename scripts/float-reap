@@ -10,3 +10,5 @@ tmux list-panes -a -F '#{pane_id} #{@agent_popup_placeholder_for}' |
     [ -n "$agent" ] || continue
     case "$panes" in *" $agent "*) ;; *) tmux kill-pane -t "$pane" ;; esac
   done
+# run-shell shows a failure in the active pane, which then takes no keys.
+exit 0
