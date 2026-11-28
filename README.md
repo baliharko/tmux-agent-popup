@@ -283,8 +283,10 @@ The same `_cmd` and `_label` options override the built-in agents.
   and the colour probing of earlier versions are no longer needed.)
 - Agent sessions are named `agent-<agent>-<directory>-<hash>`, with `-2`,
   `-3` and so on after it for more than one of an agent in a directory,
-  and appear in `prefix s` like any other session. If you switch to one there, `prefix a`
-  won't detach your terminal; switch back with `prefix s` or `prefix (`.
+  and appear in `prefix s` like any other session. If your terminal ends up
+  in one (`tmux attach` picks the session used last), `prefix a` takes it to
+  your own session used last, or a new one in the agent's directory, and
+  shows the agent there.
 - Agents are started by the tmux server, so they get the environment tmux was
   started with, not your pane's. For per-project environments, wrap the
   command: `'direnv exec . claude'` or `'mise exec -- claude'`.

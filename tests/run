@@ -646,10 +646,10 @@ check 'no script output lands in the pane' no_view_mode
 echo "agent session"
 goto switch-client -c "$(t list-clients -F '#{client_name}' | head -n 1)" -t "=$(session_for claude):"
 press '\x02a'
-check 'prefix a in an agent session says so' screen_has 'already in an agent session'
-check 'the terminal stays there' attached_to "$(session_for claude)"
-press '\x02('
-check 'prefix ( there still switches back, as normal' main_attached
+check "prefix a in an agent's own session goes to your session" main_attached
+check '... showing the agent over it' shown_in claude main
+press '\x02a'
+wait_for nothing_shown
 
 echo "another directory"
 # C-u first, so a key that went astray earlier can't spoil the command.

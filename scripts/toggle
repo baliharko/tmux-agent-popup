@@ -14,8 +14,19 @@ client="$1" pane="$2"
 float_query "$pane"
 float_hide_shown && exit 0
 if [ "$IN_AGENT" = 1 ]; then
-  # A terminal switched to an agent's own session (prefix s, say).
-  tmux display-message -c "$client" 'agent-popup: already in an agent session'
+  # The terminal is in an agent's own session: attached to it (tmux attach
+  # picks the session used last), or switched to it (prefix s). That's no
+  # place to work from, so go to a session of your own, the one used last,
+  # or a new one in the agent's directory, and show the agent over it.
+  agent_session="$(tmux display-message -p -t "$pane" '#{session_name}')"
+  target="$(tmux list-sessions -f '#{!:#{@agent_popup_agent}}' -F '#{session_activity} #{session_id}' |
+    sort -rn | head -n 1)"
+  target="${target#* }"
+  [ -n "$target" ] || target="$(tmux new-session -d -P -F '#{session_id}' -c "$PANE_DIR")"
+  tmux switch-client -c "$client" -t "$target"
+  pane="$(tmux display-message -p -t "$target" '#{pane_id}')"
+  float_query "$pane"
+  float_show "$agent_session" "$pane"
   exit 0
 fi
 [ -n "$PANE_DIR" ] || exit 0
