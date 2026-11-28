@@ -55,6 +55,7 @@ run-shell ~/.tmux/plugins/tmux-agent-popup/agent-popup.tmux
 The first time you press `prefix a` in a directory, a menu asks which agent
 to start. After that, `prefix a` shows that agent, floating over your
 window with the keyboard, and hides it again (the agent keeps running).
+Whatever floats there, an agent or the picker, `prefix a` closes it.
 
 To run a different agent in the same directory, press `prefix A`. Agents
 already running there are marked with `●`. Once several are running,
@@ -146,7 +147,7 @@ the background (30 minutes by default, `0` for never) it closes.
 | -------------------- | -------------------------------------------------------- |
 | `j` / `k`            | Move down / up                                           |
 | `l` / `enter`        | Open the agent, or switch to its pane                    |
-| `h` / `q` / `esc`    | Close the picker                                         |
+| `h` / `q` / `esc`    | Close the picker (as do `prefix a` and `prefix u`)       |
 | `g` / `G`            | First / last agent                                       |
 | `n`                  | New agent: the agent menu, for the pane you were in      |
 | `/`                  | Search                                                   |

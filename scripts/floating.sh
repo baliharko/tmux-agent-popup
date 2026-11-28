@@ -42,19 +42,21 @@ float_fields() {
 # WINDOW, WSESSION, WW and WH (<pane>'s window, its session and size), PANE_DIR (the pane's
 # directory), OPT_W, OPT_H, BORDER and BSTYLE (the frame's options), SHOWN
 # (the agents shown in the window, a line each: "<pane> <session> <width>
-# <height> <return pane>") and SESSIONS (every agent session, a line each:
+# <height> <return pane>"), PICKER and PICKER_RETURN (the picker open in
+# the window, agents.py, and the pane it was opened from) and SESSIONS (every agent session, a line each:
 # "<used> <agent> <session> <pane> <placeholder for> <labelled> <dir>",
 # where <pane> is the session's pane, a placeholder while the agent is
 # shown).
 float_query() {
   local out line
-  SHOWN='' SESSIONS=''
+  SHOWN='' SESSIONS='' PICKER='' PICKER_RETURN=''
   out="$(tmux display-message -p -t "$1" "W #{?@agent_popup_agent,1,0} #{window_id} #{session_id} #{window_width} #{window_height} \
 #{?@agent_popup_width,#{@agent_popup_width},90%%} #{?@agent_popup_height,#{@agent_popup_height},90%%} \
 #{?@agent_popup_border,#{@agent_popup_border},rounded} \
 #{?@agent_popup_border_style,#{@agent_popup_border_style},fg=green} #{pane_current_path}" \; \
     list-panes -t "$1" -f '#{@agent_popup_home}' \
     -F 'F #{pane_id} #{@agent_popup_home} #{pane_width} #{pane_height} #{@agent_popup_return}' \; \
+    list-panes -t "$1" -f '#{@agent_popup_list}' -F 'P #{pane_id} #{@agent_popup_picker_pane}' \; \
     list-sessions -f '#{@agent_popup_agent}' \
     -F 'S #{?@agent_popup_used,#{@agent_popup_used},0} #{@agent_popup_agent} #{session_name} #{pane_id} #{?@agent_popup_placeholder_for,#{@agent_popup_placeholder_for},-} #{?@agent_popup_label,1,0} #{@agent_popup_path}')"
   out+=$'\n'
@@ -67,6 +69,7 @@ float_query() {
       OPT_W="$FIELD6" OPT_H="$FIELD7" BORDER="$FIELD8" BSTYLE="$FIELD9" PANE_DIR="$FIELD10"
       ;;
     'F '*) SHOWN+="${line#F }"$'\n' ;;
+    'P '*) float_fields "${line#P }" 2 && PICKER="$FIELD1" PICKER_RETURN="$FIELD2" ;;
     'S '*) SESSIONS+="${line#S }"$'\n' ;;
     esac
   done
@@ -118,8 +121,15 @@ float_hide() {
 }
 
 # float_hide_shown
-# Hides the agents float_query found shown in the window. Fails if none.
+# Hides the agents float_query found shown in the window, and closes the
+# picker open there: whichever the window shows. Fails if neither.
 float_hide_shown() {
+  if [ -n "$PICKER" ]; then
+    # Its process ends with its pane; it holds nothing to put back.
+    tmux kill-pane -t "$PICKER" 2>/dev/null
+    case "$PICKER_RETURN" in %*) tmux select-pane -t "$PICKER_RETURN" 2>/dev/null ;; esac
+    [ -n "$SHOWN" ] || return 0
+  fi
   [ -n "$SHOWN" ] || return 1
   float_each "$SHOWN" 5 float_hide_one
   return 0

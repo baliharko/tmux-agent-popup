@@ -896,6 +896,13 @@ open_picker
 press 'h'
 check 'h closes the picker' no_picker
 open_picker
+press '\x02a'
+check 'prefix a closes the picker, as it hides a shown agent' no_picker
+check '... focus back on the pane it was opened from' [ "$(t display-message -p -t main: '#{pane_floating_flag}')" = 0 ]
+open_picker
+press '\x02u'
+check 'prefix u closes it too' no_picker
+open_picker
 press 'n'
 check 'n swaps the picker for the agent menu' menu_up
 check '... closing the picker' nothing_shown
