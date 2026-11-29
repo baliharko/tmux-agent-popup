@@ -253,10 +253,10 @@ class Picker:
 
     def layout(self):
         """Rows of the pane: the preview's, then the separator, the keys and
-        the list's. The list takes a row per agent, up to a third."""
+        the list's. The list has a third of them, however many agents run,
+        so the preview keeps its size; more agents than fit scroll."""
         cols, rows = os.get_terminal_size()
-        n = len(self.visible())
-        list_rows = max(1, min(n, rows // 3))
+        list_rows = max(1, rows // 3 - 2)  # with the separator and keys: a third
         preview = max(0, rows - list_rows - 2)
         return cols, rows, preview, list_rows
 
