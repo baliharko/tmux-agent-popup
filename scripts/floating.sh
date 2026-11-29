@@ -65,7 +65,9 @@ float_query() {
     case "$line" in
     'W '*)
       float_fields "${line#W }" 10
+      # shellcheck disable=SC2034 # for the scripts that source this
       IN_AGENT="$FIELD1" WINDOW="$FIELD2" WSESSION="$FIELD3" WW="$FIELD4" WH="$FIELD5"
+      # shellcheck disable=SC2034 # for the scripts that source this
       OPT_W="$FIELD6" OPT_H="$FIELD7" BORDER="$FIELD8" BSTYLE="$FIELD9" PANE_DIR="$FIELD10"
       ;;
     'F '*) SHOWN+="${line#F }"$'\n' ;;
@@ -144,12 +146,14 @@ float_hide_one() {
 # given), from SESSIONS, or nothing; RECENT_AGENT to its agent,
 # RECENT_LABELLED to 1 if it has a label.
 float_recent() {
+  # shellcheck disable=SC2034 # for the scripts that source this
   RECENT='' RECENT_AGENT='' RECENT_LABELLED='' WANTED="$1" WANTED_AGENT="${2:-}" BEST=-1
   float_each "$SESSIONS" 7 float_recent_match || :
 }
 float_recent_match() {
   if [ "$FIELD7" = "$WANTED" ] && [ "$FIELD1" -gt "$BEST" ] &&
     { [ -z "$WANTED_AGENT" ] || [ "$FIELD2" = "$WANTED_AGENT" ]; }; then
+    # shellcheck disable=SC2034 # for the scripts that source this
     BEST="$FIELD1" RECENT="$FIELD3" RECENT_AGENT="$FIELD2" RECENT_LABELLED="$FIELD6"
   fi
   return 1
@@ -173,7 +177,7 @@ float_size() {
 # Fits the agents float_query found shown in the window, and the picker, to
 # the window's present size, after a resize.
 float_fit() {
-  local pane top
+  local pane list
   float_size
   [ -z "$SHOWN" ] || float_each "$SHOWN" 5 float_fit_one || :
   # The picker, which is where a shown agent would be.

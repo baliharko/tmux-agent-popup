@@ -114,7 +114,7 @@ for event in pane-exited window-closed; do
   index="$(tmux show-hooks -g "$event" |
     sed -n "s/^$event\\[\\([0-9]*\\)\\] .*scripts\\/float-reap.*/\\1/p" | head -n 1)"
   if [ -n "$index" ]; then
-    tmux set-hook -g "$event[$index]" "$reap"
+    tmux set-hook -g "${event}[$index]" "$reap"
   else
     tmux set-hook -ga "$event" "$reap"
   fi
