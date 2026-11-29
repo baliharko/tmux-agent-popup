@@ -191,15 +191,25 @@ float_size() {
 
 # float_fit
 # Fits the agents float_query found shown in the window, and the picker, to
-# the window's present size, after a resize.
+# the window's present size: after a resize, or after a pane split off the
+# agent closed (tmux gives its room back to no one). Not while another
+# floating pane shares the window, a split of the agent's say: they share
+# the agent's room, and fitting it would cover the other.
 float_fit() {
-  local pane list
+  local pane floating home list pickers=''
+  while read -r pane floating home list; do
+    [ "$floating" = 1 ] || continue
+    if [ "$list" = 1 ]; then
+      pickers+="$pane "
+    elif [ "$home" = 0 ]; then
+      return 0
+    fi
+  done < <(tmux list-panes -t "$WINDOW" \
+    -F '#{pane_id} #{pane_floating_flag} #{?@agent_popup_home,1,0} #{?@agent_popup_list,1,0}')
   float_size
   [ -z "$SHOWN" ] || float_each "$SHOWN" 5 float_fit_one || :
   # The picker, which is where a shown agent would be.
-  while read -r pane list; do
-    [ "$list" != on ] || FIELD1="$pane" float_fit_one
-  done < <(tmux list-panes -t "$WINDOW" -F '#{pane_id} #{@agent_popup_list}')
+  for pane in $pickers; do FIELD1="$pane" float_fit_one; done
 }
 float_fit_one() {
   # A floating pane's size, like new-pane's, includes its frame.
