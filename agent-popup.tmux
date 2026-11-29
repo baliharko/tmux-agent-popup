@@ -92,8 +92,8 @@ fi
 # A shown agent's placeholder (scripts/floating.sh) goes once the agent is
 # gone: it exited, or was killed with the window it was shown in. tmux runs
 # no hook before a kill, so this cleans up after one. The script runs only
-# while some agent is shown.
-reap="if-shell -F '#{S:#{?@agent_popup_placeholder_for,1,}}' {
+# while some agent is shown, or keeps panes that were beside it.
+reap="if-shell -F '#{S:#{?#{||:#{@agent_popup_placeholder_for},#{@agent_popup_stashed}},1,}}' {
   run-shell -b \"#{q:@agent_popup_dir}/scripts/float-reap\"
 }"
 # A shown agent fits its window again when the window is resized.

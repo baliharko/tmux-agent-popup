@@ -155,6 +155,14 @@ A shown agent is a pane of your window, so tmux's keys work as everywhere:
 window (the agent stays shown over the window it was in), `prefix c` opens a
 window in your session.
 
+Splitting a shown agent (`prefix %` or `prefix "`) puts a pane next to it,
+in its frame's place. Hiding the agent takes that pane along, still
+running, and showing it again brings both back as they were. When the pane
+closes, the agent gets its full size back. If the agent exits while it's
+hidden, the pane stays in what was its session, now an ordinary one
+(`prefix s`); stopping the agent from the picker (`ctrl-x`) ends the pane
+with it.
+
 `prefix &` first puts the window's agent back in its session, then asks
 whether to kill the window as usual. tmux kills every pane in a window it
 kills, so an agent shown in a window killed any other way, from the command

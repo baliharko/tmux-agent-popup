@@ -22,6 +22,14 @@
 #   @agent_popup_return        on a shown agent: the pane that was active
 #   @agent_popup_title         on a shown agent: its frame's title
 #   @agent_popup_placeholder_for  on a placeholder: the agent's pane id
+#   @agent_popup_at            on a hidden agent that had panes beside it:
+#                              "<x> <y> <width> <height>" of its frame, from
+#                              the top left of its room
+#   @agent_popup_beside        on such a pane, kept in a window of the
+#                              agent's session while it's hidden: "<agent
+#                              pane> <x> <y> <width> <height>", the same way
+# Session option @agent_popup_stashed is on while an agent session keeps
+# panes that were beside its agent.
 # Session option @agent_popup_used orders sessions by use: the value of the
 # global counter @agent_popup_seq when the session was last shown.
 
@@ -46,7 +54,8 @@ float_fields() {
 # (the agents shown in the window, a line each: "<pane> <session> <width>
 # <height> <return pane>"), PICKER and PICKER_RETURN (the picker open in
 # the window, agents.py, and the pane it was opened from) and SESSIONS (every agent session, a line each:
-# "<used> <agent> <session> <pane> <placeholder for> <labelled> <dir>",
+# "<used> <agent> <session> <pane> <placeholder for> <labelled> <stashed>
+# <dir>",
 # where <pane> is the session's pane, a placeholder while the agent is
 # shown).
 float_query() {
@@ -63,7 +72,7 @@ float_query() {
     -F 'F #{pane_id} #{@agent_popup_home} #{pane_width} #{pane_height} #{@agent_popup_return}' \; \
     list-panes -t "$1" -f '#{@agent_popup_list}' -F 'P #{pane_id} #{@agent_popup_picker_pane}' \; \
     list-sessions -f '#{@agent_popup_agent}' \
-    -F 'S #{?@agent_popup_used,#{@agent_popup_used},0} #{@agent_popup_agent} #{session_name} #{pane_id} #{?@agent_popup_placeholder_for,#{@agent_popup_placeholder_for},-} #{?@agent_popup_label,1,0} #{@agent_popup_path}')"
+    -F 'S #{?@agent_popup_used,#{@agent_popup_used},0} #{@agent_popup_agent} #{session_name} #{pane_id} #{?@agent_popup_placeholder_for,#{@agent_popup_placeholder_for},-} #{?@agent_popup_label,1,0} #{?@agent_popup_stashed,1,0} #{@agent_popup_path}')"
   out+=$'\n'
   while [ -n "$out" ]; do
     line="${out%%$'\n'*}" out="${out#*$'\n'}"
@@ -99,14 +108,16 @@ float_each() {
 }
 
 # float_session <session>
-# Sets AGENT_PANE (the agent's pane, wherever it is) and PLACEHOLDER (its
-# placeholder, or nothing when it's at home), from SESSIONS.
+# Sets AGENT_PANE (the agent's pane, wherever it is), PLACEHOLDER (its
+# placeholder, or nothing when it's at home) and STASHED (1 if the session
+# keeps panes that were beside the agent), from SESSIONS.
 float_session() {
-  AGENT_PANE='' PLACEHOLDER='' WANTED="$1"
-  float_each "$SESSIONS" 7 float_session_match
+  AGENT_PANE='' PLACEHOLDER='' STASHED=0 WANTED="$1"
+  float_each "$SESSIONS" 8 float_session_match
 }
 float_session_match() {
   [ "$FIELD3" = "$WANTED" ] || return 1
+  STASHED="$FIELD7"
   if [ "$FIELD5" = - ]; then
     AGENT_PANE="$FIELD4"
   else
@@ -129,13 +140,123 @@ float_hide() {
   fi
   [ -n "$PLACEHOLDER" ] || return 0
   case "$5" in %*) back=(\; select-pane -t "$5") ;; esac
+  float_stash_cmds "$1" "$2"
   # The home window takes the agent's present size first: no resize.
   tmux resize-window -t "=$2:" -x "$3" -y "$4" \; \
     swap-pane -d -s "$1" -t "$PLACEHOLDER" \; \
     kill-pane -t "$PLACEHOLDER" \; \
     set-option -pu -t "$1" @agent_popup_home \; \
     set-option -pu -t "$1" @agent_popup_return \; \
-    set-option -pu -t "$1" @agent_popup_title ${back[@]+"${back[@]}"} 2>/dev/null || :
+    set-option -pu -t "$1" @agent_popup_title ${STASH[@]+"${STASH[@]}"} \
+    ${back[@]+"${back[@]}"} 2>/dev/null || :
+}
+
+# float_beside <agent pane>
+# Sets BESIDE to the floating panes that share a shown agent's room, its
+# place in the window (float_size): a pane split off it, say, which tmux
+# puts next to it. A line each: "<pane> <x> <y> <width> <height>", frames
+# included, from the room's top left. Sets AGENT_AT to the agent's own, the
+# same way. Its own tmux call: the agent may be shown in another window.
+float_beside() {
+  local out line pane floating mine x y w h FLOAT_W FLOAT_H FLOAT_X FLOAT_Y WW WH
+  BESIDE='' AGENT_AT=''
+  out="$(tmux display-message -p -t "$1" '#{window_width} #{window_height}' \; \
+    list-panes -t "$1" -f '#{pane_floating_flag}' -F '#{pane_id} #{?#{||:#{@agent_popup_home},#{||:#{@agent_popup_list},#{@agent_popup_placeholder_for}}},1,0} #{pane_left} #{pane_top} #{pane_width} #{pane_height}')" ||
+    return 1
+  WW="${out%% *}" out="${out#* }"
+  WH="${out%%$'\n'*}" out="${out#*$'\n'}"$'\n'
+  float_size
+  while [ -n "$out" ]; do
+    line="${out%%$'\n'*}" out="${out#*$'\n'}"
+    [ -n "$line" ] || continue
+    read -r pane mine x y w h <<EOF
+$line
+EOF
+    # A pane's left and top are inside its frame; its size, without it.
+    x=$((x - 1)) y=$((y - 1)) w=$((w + 2)) h=$((h + 2))
+    if [ "$pane" = "$1" ]; then
+      AGENT_AT="$((x - FLOAT_X)) $((y - FLOAT_Y)) $w $h"
+    elif [ "$mine" = 0 ] && [ "$x" -lt $((FLOAT_X + FLOAT_W)) ] && [ $((x + w)) -gt "$FLOAT_X" ] &&
+      [ "$y" -lt $((FLOAT_Y + FLOAT_H)) ] && [ $((y + h)) -gt "$FLOAT_Y" ]; then
+      BESIDE+="$pane $((x - FLOAT_X)) $((y - FLOAT_Y)) $w $h"$'\n'
+    fi
+  done
+}
+
+# float_stash_cmds <agent pane> <session>
+# Sets STASH to the tmux commands, each after a ";", that take the panes
+# beside a shown agent (float_beside) into windows of its session as it's
+# hidden, each at its size, noting where they were; float_unstash brings
+# them back. Makes the windows, with their own placeholders: the pane is
+# swapped with one, which then closes. Nothing if there are none.
+float_stash_cmds() {
+  local cmds=() made line pane x y w h held
+  STASH=()
+  float_beside "$1" && [ -n "$BESIDE" ] || return 0
+  line="$BESIDE"
+  while [ -n "$line" ]; do
+    [ ${#cmds[@]} -eq 0 ] || cmds+=(\;)
+    cmds+=(new-window -d -a -t "=$2:" -P -F '#{pane_id}' 'exec sleep 2147483647')
+    line="${line#*$'\n'}"
+  done
+  made="$(tmux "${cmds[@]}")" || return 0
+  line="$BESIDE"
+  while [ -n "$line" ] && [ -n "$made" ]; do
+    read -r pane x y w h <<EOF
+${line%%$'\n'*}
+EOF
+    held="${made%%$'\n'*}"
+    line="${line#*$'\n'}" made="${made#"$held"}" made="${made#$'\n'}"
+    STASH+=(\; set-option -p -t "$pane" @agent_popup_beside "$1 $x $y $w $h"
+      \; set-option -w -t "$held" window-size manual
+      \; resize-window -t "$held" -x $((w - 2)) -y $((h - 2))
+      \; swap-pane -d -s "$pane" -t "$held"
+      \; kill-pane -t "$held")
+  done
+  STASH+=(\; set-option -p -t "$1" @agent_popup_at "$AGENT_AT"
+    \; set-option -t "=$2:" @agent_popup_stashed 1)
+  STASHED=1
+}
+
+# float_unstash <session> <agent pane>
+# After float_show: the panes that were beside the agent come back around
+# it, where they were in its room, as far as the window allows. Needs
+# float_size's place for the room.
+float_unstash() {
+  local out cmds=() line pane x y w h made="" held lines="$BORDER"
+  [ "$lines" != rounded ] || lines=single
+  out="$(tmux list-panes -s -t "=$1" -f '#{@agent_popup_beside}' -F '#{pane_id} #{@agent_popup_beside}')"
+  out="${out:+$out$'\n'}"
+  # A placeholder for each where it goes, in one call...
+  line="$out"
+  while [ -n "$line" ]; do
+    read -r pane _ x y w h <<EOF
+${line%%$'\n'*}
+EOF
+    line="${line#*$'\n'}"
+    x=$((FLOAT_X + x)) y=$((FLOAT_Y + y))
+    [ "$x" -le $((WW - w)) ] || x=$((WW - w))
+    [ "$y" -le $((WH - h)) ] || y=$((WH - h))
+    [ "$x" -ge 0 ] || x=0
+    [ "$y" -ge 0 ] || y=0
+    [ ${#cmds[@]} -eq 0 ] || cmds+=(\;)
+    cmds+=(new-pane -d -P -F '#{pane_id}' -t "$WINDOW" -x "$w" -y "$h" -X "$x" -Y "$y"
+      -B "$lines" -S "$BSTYLE" -R "$BSTYLE" 'exec sleep 2147483647')
+  done
+  [ ${#cmds[@]} -eq 0 ] || made="$(tmux "${cmds[@]}")" || made=''
+  # ... then each pane swapped into its place, in another.
+  cmds=()
+  line="$out"
+  while [ -n "$line" ] && [ -n "$made" ]; do
+    pane="${line%% *}"
+    held="${made%%$'\n'*}"
+    line="${line#*$'\n'}" made="${made#"$held"}" made="${made#$'\n'}"
+    cmds+=(swap-pane -d -s "$pane" -t "$held" \; kill-pane -t "$held" \;
+      set-option -pu -t "$pane" @agent_popup_beside \;)
+  done
+  tmux ${cmds[@]+"${cmds[@]}"} set-option -pu -t "$2" @agent_popup_at \; \
+    set-option -u -t "=$1:" @agent_popup_stashed \; \
+    select-pane -t "$2" 2>/dev/null || :
 }
 
 # float_hide_shown
@@ -164,10 +285,10 @@ float_hide_one() {
 float_recent() {
   # shellcheck disable=SC2034 # for the scripts that source this
   RECENT='' RECENT_AGENT='' RECENT_LABELLED='' WANTED="$1" WANTED_AGENT="${2:-}" BEST=-1
-  float_each "$SESSIONS" 7 float_recent_match || :
+  float_each "$SESSIONS" 8 float_recent_match || :
 }
 float_recent_match() {
-  if [ "$FIELD7" = "$WANTED" ] && [ "$FIELD1" -gt "$BEST" ] &&
+  if [ "$FIELD8" = "$WANTED" ] && [ "$FIELD1" -gt "$BEST" ] &&
     { [ -z "$WANTED_AGENT" ] || [ "$FIELD2" = "$WANTED_AGENT" ]; }; then
     # shellcheck disable=SC2034 # for the scripts that source this
     BEST="$FIELD1" RECENT="$FIELD3" RECENT_AGENT="$FIELD2" RECENT_LABELLED="$FIELD6"
@@ -223,7 +344,7 @@ float_fit_one() {
 # after float_query <pane>. One shown elsewhere moves here. Titled with the
 # session's @agent_popup_label (open-agent sets it).
 float_show() {
-  local session="$1" pane="$2" w h lines
+  local session="$1" pane="$2" w h x y at lines
   # One agent shown per window: one shown here goes home first, and focus
   # comes back to the pane under it, not to that agent.
   if [ -n "$SHOWN" ]; then
@@ -240,7 +361,21 @@ float_show() {
     PLACEHOLDER=''
   fi
   float_size
-  w="$FLOAT_W" h="$FLOAT_H"
+  w="$FLOAT_W" h="$FLOAT_H" x="$FLOAT_X" y="$FLOAT_Y"
+  # Hidden with panes beside it: where it was in its room, at its size then.
+  if [ "$STASHED" = 1 ]; then
+    at="$(tmux display-message -p -t "$AGENT_PANE" '#{@agent_popup_at}')"
+    if [ -n "$at" ]; then
+      read -r x y w h <<EOF
+$at
+EOF
+      x=$((FLOAT_X + x)) y=$((FLOAT_Y + y))
+      [ "$x" -le $((WW - w)) ] || x=$((WW - w))
+      [ "$y" -le $((WH - h)) ] || y=$((WH - h))
+      [ "$x" -ge 0 ] || x=0
+      [ "$y" -ge 0 ] || y=0
+    fi
+  fi
   # Pane borders have no "rounded" (popup borders do).
   lines="$BORDER"
   [ "$lines" != rounded ] || lines=single
@@ -248,7 +383,7 @@ float_show() {
   # the swap. The counter orders sessions by use without asking the clock.
   tmux set-option -w -t "=$session:" window-size manual \; \
     resize-window -t "=$session:" -x $((w - 2)) -y $((h - 2)) \; \
-    new-pane -t "$WINDOW" -x "$w" -y "$h" -X $(((WW - w) / 2)) -Y $(((WH - h) / 2)) \
+    new-pane -t "$WINDOW" -x "$w" -y "$h" -X "$x" -Y "$y" \
     -B "$lines" -S "$BSTYLE" -R "$BSTYLE" 'exec sleep 2147483647' \; \
     set-option -p -t "$WINDOW" @agent_popup_placeholder_for "$AGENT_PANE" \; \
     set-option -p -t "$AGENT_PANE" @agent_popup_home "$session" \; \
@@ -267,6 +402,7 @@ float_show() {
     swap-pane -d -s "$AGENT_PANE" -t "$WINDOW" \; \
     select-pane -t "$AGENT_PANE" \; \
     kill-session -C -t "=$session"
+  [ "$STASHED" != 1 ] || float_unstash "$session" "$AGENT_PANE"
 }
 
 # float_create <session> <pane> <dir> <command> [<tmux command>...]

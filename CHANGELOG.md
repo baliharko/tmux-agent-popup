@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- A pane split off a shown agent goes with it: hiding the agent takes the
+  pane along, showing it brings both back as they were, and the agent gets
+  its full size back when the pane closes (tmux gave that room to no one).
+- Fixes from a review of 0.3.0: opening or stopping from the picker an
+  agent shown in another window; an agent opened from the picker after a
+  resize; the picker closing back to the pane under an agent; frame
+  options set on your window instead of the agent's pane; a frame style
+  with spaces; `detach-on-destroy` no longer forced on agent sessions.
+
 ## 0.3.0
 
 Needs tmux 3.8 and Python 3 (standard library). fzf, jq and perl are no

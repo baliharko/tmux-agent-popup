@@ -179,14 +179,27 @@ class Picker:
         # An agent shown here goes home; the picker takes its place, and
         # closing it goes back to the pane under the agent.
         self.shown_before = ""
-        r = self.c.run(f"list-panes -t {self.window} -f '#{{@agent_popup_home}}' -F '#{{pane_id}}'")
+        r = self.c.run(f"list-panes -t {self.window} -f '#{{pane_floating_flag}}' "
+                       "-F '#{pane_id} #{?@agent_popup_home,1,0} #{@agent_popup_return}'")
+        shown, others = [], []
+        for line in r.text.splitlines():
+            pane, home, back = (line.split(" ") + ["", ""])[:3]
+            if home == "1":
+                shown.append(pane)
+                self.shown_before = pane
+                if back.startswith("%"):
+                    self.origin = back
+            elif pane != me:
+                others.append(pane)
         cmds = []
-        for pane in r.text.split():
-            more, back = self.send_home_cmds(pane)
-            cmds += more
-            self.shown_before = pane
-            if back.startswith("%"):
-                self.origin = back
+        if shown and others:
+            # Panes beside the agent go with it: floating.sh does that. The
+            # picker is marked first, so it isn't taken for one of them.
+            self.c.run(f"set-option -p -t {me} @agent_popup_list on")
+            subprocess.run([os.path.join(SCRIPTS, "float-hide"), me])
+        else:
+            for pane in shown:
+                cmds += self.send_home_cmds(pane)[0]
         cmds += [f"resize-pane -t {me} -x {w} -y {h}",
                  f"move-pane -t {me} -X {x} -Y {y}",
                  f"move-pane -t {me} -z 0",
@@ -374,11 +387,14 @@ class Picker:
             self.c.send(f"select-pane -t {self.origin}",
                         f"switch-client -c {quote(self.client)} -t {a.pane}")[-1].wait()
             return
-        # Shown in another window: home first, as floating.sh does. And the
-        # window as it is now: it may have been resized since the picker opened.
-        home_cmds, _ = self.send_home_cmds(a.pane)
-        if home_cmds:
-            self.c.send(*home_cmds)[-1].wait()
+        # Shown in another window, or hidden with panes that were beside it:
+        # floating.sh shows it, as it brings those along.
+        r = self.c.run(f"display-message -p -t {a.pane} '#{{@agent_popup_home}}'")
+        s = self.c.run(f"display-message -p -t {quote('=' + a.name + ':')} '#{{@agent_popup_stashed}}'")
+        if r.text.strip() or s.text.strip():
+            subprocess.run([os.path.join(SCRIPTS, "float-show"), a.name, self.origin])
+            return
+        # The window as it is now: it may have been resized since the picker opened.
         self.measure()
         w, h, x, y = self.geometry
         target = quote("=" + a.name + ":")

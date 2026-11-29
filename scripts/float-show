@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Shows an agent session's agent over a pane's window (floating.sh), with
+# the panes that were beside it. For the picker (agents.py), which shows an
+# agent itself unless it had panes beside it, or is shown elsewhere.
+#
+#   float-show <session> <pane>
+set -u
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=floating.sh
+. "$DIR/floating.sh"
+float_query "$2" && float_show "$1" "$2"
+exit 0
