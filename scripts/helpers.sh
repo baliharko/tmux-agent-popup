@@ -140,10 +140,9 @@ leave_agent_session() {
 # it was last attached (epoch seconds, 0 if never), how many clients are
 # attached, the agent's tty, whether it rang the bell since it was last
 # looked at (1 or 0), its number (free_session; nothing for the first), and
-# its directory. The separator has to be printable: tmux 3.4 prints control
-# characters in -F output as escapes like \037. Agent and session names
-# can't contain ":"; the directory can, so it comes last. Other sessions
-# give lines with no agent, which this leaves out.
+# its directory. Agent and session names can't contain ":"; the directory
+# can, so it comes last. Other sessions give lines with no agent, which this
+# leaves out.
 AGENT_SESSIONS_FORMAT='#{@agent_popup_agent}:#{session_name}:#{?session_last_attached,#{session_last_attached},0}:#{session_attached}:#{pane_tty}:#{window_bell_flag}:#{@agent_popup_number}:#{@agent_popup_path}'
 agent_sessions() {
   tmux list-sessions -F "$AGENT_SESSIONS_FORMAT" | awk -F: '$1 != ""'

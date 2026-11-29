@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - Agents are shown in tmux 3.8's floating panes instead of popups. The
   agent's own pane floats over your window, drawn by tmux like any other
