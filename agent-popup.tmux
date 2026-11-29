@@ -92,31 +92,27 @@ fi
 # A shown agent's placeholder (scripts/floating.sh) goes once the agent is
 # gone: it exited, or was killed with the window it was shown in. tmux runs
 # no hook before a kill, so this cleans up after one. The script runs only
-# while some agent is shown, or keeps panes that were beside it.
-reap="if-shell -F '#{S:#{?#{||:#{@agent_popup_placeholder_for},#{@agent_popup_stashed}},1,}}' {
+# while some agent is shown.
+reap="if-shell -F '#{S:#{?@agent_popup_placeholder_for,1,}}' {
   run-shell -b \"#{q:@agent_popup_dir}/scripts/float-reap\"
 }"
 # A shown agent fits its window again when the window is resized.
 fit="if-shell -F '#{P:#{?#{||:#{@agent_popup_home},#{@agent_popup_list}},1,}}' {
   run-shell -b \"#{q:@agent_popup_dir}/scripts/float-resize #{q:window_id}\"
 }"
-# And when a pane closes, as one split off a shown agent leaves its room to
-# no one. tmux names the window it was in as hook_window after it exited;
-# after kill-pane, which pane-exited doesn't follow, it's the client's own.
-# Only while some agent is shown.
-refit="if-shell -F '#{S:#{?@agent_popup_placeholder_for,1,}}' {
-  run-shell -b \"#{q:@agent_popup_dir}/scripts/float-resize #{?hook_window,#{q:hook_window},#{q:window_id}}\"
-}"
-for event in window-resized pane-exited after-kill-pane; do
-  hook="$fit"
-  [ "$event" = window-resized ] || hook="$refit"
-  index="$(tmux show-hooks -g "$event" |
-    sed -n "s/^$event\\[\\([0-9]*\\)\\] .*scripts\\/float-resize.*/\\1/p" | head -n 1)"
-  if [ -n "$index" ]; then
-    tmux set-hook -g "${event}[$index]" "$hook"
-  else
-    tmux set-hook -ga "$event" "$hook"
-  fi
+index="$(tmux show-hooks -g window-resized |
+  sed -n 's/^window-resized\[\([0-9]*\)\] .*scripts\/float-resize.*/\1/p' | head -n 1)"
+if [ -n "$index" ]; then
+  tmux set-hook -g "window-resized[$index]" "$fit"
+else
+  tmux set-hook -ga window-resized "$fit"
+fi
+
+# A version briefly ran float-resize on these too: not any more.
+for event in pane-exited after-kill-pane; do
+  tmux show-hooks -g "$event" 2>/dev/null |
+    sed -n "s/^$event\\[\\([0-9]*\\)\\] .*scripts\\/float-resize.*/\\1/p" |
+    while read -r index; do tmux set-hook -gu "${event}[$index]"; done
 done
 
 for event in pane-exited window-closed; do

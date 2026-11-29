@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Fits the agents shown in a window (floating.sh) to its size: run by the
-# window-resized hook (agent-popup.tmux), and by pane-exited and
-# after-kill-pane, as a pane split off a shown agent leaves its room empty.
+# Fits the agents shown in a window (floating.sh) to its new size. Run by
+# the window-resized hook (agent-popup.tmux), only for a window with one.
 #
 #   float-resize <window>
 set -u

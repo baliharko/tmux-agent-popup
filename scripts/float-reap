@@ -1,28 +1,16 @@
 #!/usr/bin/env bash
-# Cleans up after an agent that's gone: it exited, or was killed with the
-# window it was shown in. Its placeholder (floating.sh) closes, and with it
-# the session. Panes that were beside it, kept in its session while it was
-# hidden, stay there, and the session becomes an ordinary one (prefix s).
-# Run by the pane-exited and window-closed hooks (agent-popup.tmux), only
-# while some agent is shown or keeps such panes.
+# Closes placeholders (floating.sh) whose agent is gone: it exited, or was
+# killed with the window it was shown in. A placeholder's session goes with
+# it. Run by the pane-exited and window-closed hooks (agent-popup.tmux), only
+# while some placeholder exists.
 set -u
-# One snapshot, so an agent started in the meantime can't make its
-# placeholder look orphaned.
-snapshot="$(tmux list-panes -a -F '#{pane_id} #{session_id} #{?@agent_popup_placeholder_for,#{@agent_popup_placeholder_for},-} #{?@agent_popup_beside,#{@agent_popup_beside},-}')"
+# One snapshot of both, so an agent started between two of them can't make
+# its placeholder look orphaned.
+snapshot="$(tmux list-panes -a -F '#{pane_id} #{@agent_popup_placeholder_for}')"
 panes=" $(printf '%s\n' "$snapshot" | cut -d' ' -f1 | tr '\n' ' ') "
-printf '%s\n' "$snapshot" | while read -r pane session agent beside _; do
-  if [ "$agent" != - ]; then
-    case "$panes" in *" $agent "*) ;; *) tmux kill-pane -t "$pane" ;; esac
-  elif [ "$beside" != - ]; then
-    case "$panes" in
-    *" $beside "*) ;;
-    *)
-      tmux set-option -pu -t "$pane" @agent_popup_beside \; \
-        set-option -u -t "$session:" @agent_popup_agent \; \
-        set-option -u -t "$session:" @agent_popup_stashed 2>/dev/null
-      ;;
-    esac
-  fi
+printf '%s\n' "$snapshot" | while read -r pane agent; do
+  [ -n "$agent" ] || continue
+  case "$panes" in *" $agent "*) ;; *) tmux kill-pane -t "$pane" ;; esac
 done
 # run-shell shows a failure in the active pane, which then takes no keys.
 exit 0

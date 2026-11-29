@@ -406,90 +406,6 @@ check 'prefix A over a shown agent opens the menu' menu_up
 press '\x1b'
 wait_for screen_lacks "$L Agents $R"
 check '... and closing it leaves the agent shown' shown claude
-# A pane split off a shown agent shares its room; tmux gives that back to
-# no one when the pane closes.
-agent_size() { t display-message -p -t "$(agent_pane "$(session_for claude)")" '#{pane_width}x#{pane_height}@#{pane_left},#{pane_top}'; }
-agent_size_was() { [ "$(agent_size)" = "$1" ]; }
-client_is() { [ "$(t list-clients -F '#{client_width} #{client_height}' | head -n 1)" = "$1 $2" ]; }
-agent_size_not() { [ "$(agent_size)" != "$1" ]; }
-no_picker_list() { ! t list-panes -a -F '#{@agent_popup_list}' | grep -q on; }
-floating_count() { [ "$(t list-panes -t main: -F '#{pane_floating_flag}' | grep -c 1)" -eq "$1" ]; }
-full="$(agent_size)"
-press '\x02%'
-wait_for floating_count 2
-check 'a pane split off a shown agent takes half its room' agent_size_not "$full"
-split="$(t display-message -p -t main: '#{pane_id}')"
-# The server keeps dead panes (remain-on-exit on, above); as is usual, this
-# one closes.
-t set-option -p -t "$split" remain-on-exit off
-t send-keys -t "$split" 'exit' Enter
-check '... which it gets back when that pane exits' agent_size_was "$full"
-# overlapping: two floating panes in main: overlap.
-overlapping() {
-  t list-panes -t main: -f '#{pane_floating_flag}' \
-    -F '#{pane_left} #{pane_top} #{e|+:#{pane_left},#{pane_width}} #{e|+:#{pane_top},#{pane_height}}' |
-    { read -r l1 t1 r1 b1; read -r l2 t2 r2 b2; [ "$l1" -lt "$r2" ] && [ "$l2" -lt "$r1" ] && [ "$t1" -lt "$b2" ] && [ "$t2" -lt "$b1" ]; }
-}
-not_overlapping() { ! overlapping; }
-press '\x02"'
-wait_for floating_count 2
-printf '#resize 34 110\n' >&3
-wait_for client_is 110 34
-settle
-check '... a resize meanwhile leaves the two sharing it' floating_count 2
-check '... without covering the other' not_overlapping
-printf '#resize 30 100\n' >&3
-wait_for client_is 100 30
-settle
-t kill-pane -t "$(t display-message -p -t main: '#{pane_id}')"
-check '... and it gets it back after kill-pane too' agent_size_was "$full"
-# A pane split off it goes with it when it's hidden, and comes back with it.
-press '\x02%'
-wait_for floating_count 2
-beside="$(t display-message -p -t main: '#{pane_id}')"
-half="$(agent_size)"
-beside_at() { t display-message -p -t "$beside" '#{pane_floating_flag} #{pane_width}x#{pane_height}@#{pane_left},#{pane_top}'; }
-beside_was="$(beside_at)"
-beside_back() { [ "$(beside_at)" = "$beside_was" ]; }
-in_agent_session() { [ "$(t display-message -p -t "$1" '#{session_name}')" = "$(session_for claude)" ]; }
-press '\x02a'
-check 'hiding an agent takes a pane split off it along' floating_count 0
-check '... into its session' in_agent_session "$beside"
-press '\x02a'
-check '... and showing it brings it back' floating_count 2
-check '... where it was' beside_back
-check '... beside the agent, as it was' agent_size_was "$half"
-check '... with focus on the agent' [ "$(t display-message -p -t main: '#{pane_id}')" = "$(agent_pane "$(session_for claude)")" ]
-press '\x02a'
-wait_for floating_count 0
-open_picker
-press '\r'
-check 'opening it from the picker brings it back too' beside_back
-check '... beside the agent' agent_size_was "$half"
-check '... and no picker left' no_picker_list
-press '\x02u'
-wait_for picker_up
-check 'the picker over it hides the pane beside it too' floating_count 1
-check '... in the agent session' in_agent_session "$beside"
-press 'q'
-wait_for no_picker
-press '\x02a'
-check '... and both come back after' beside_back
-press '\x02a'
-wait_for floating_count 0
-# The agent exits while hidden: the pane beside it stays, in a session of
-# its own that is no longer an agent's.
-gone_session="$(session_for claude)"
-t kill-pane -t "$(agent_pane "$gone_session")"
-check 'an agent gone while hidden leaves the pane beside it running' t display-message -p -t "$beside" ''
-check '... in an ordinary session' [ -z "$(t show-options -qv -t "=$gone_session" @agent_popup_agent)" ]
-t kill-session -t "=$gone_session"
-# The next tests want Claude Code shown, alone.
-press '\x02A'
-wait_for menu_up
-press '1'
-wait_for shown claude
-wait_for floating_count 1
 
 echo "several sessions of one agent"
 open_menu
@@ -821,6 +737,7 @@ check '... and q closes the picker' no_picker
 # The picker and an agent shown elsewhere: in another window, after a resize.
 agent_window() { t display-message -p -t "$(agent_pane "$(session_for claude)")" '#{window_index}'; }
 floating_in() { t list-panes -t "$1" -F '#{pane_floating_flag}' | grep -c 1; }
+client_is() { [ "$(t list-clients -F '#{client_width} #{client_height}' | head -n 1)" = "$1 $2" ]; }
 # These query when called, so check and wait_for ask again on each try.
 agent_in_window() { [ "$(agent_window)" = "$1" ]; }
 none_floating_in() { [ "$(floating_in "$1")" -eq 0 ]; }
