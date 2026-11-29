@@ -151,12 +151,14 @@ class Picker:
     def send_home_cmds(self, pane):
         """Commands that put a shown agent back in its session, at its present
         size, and close its placeholder (floating.sh's float_hide), or none
-        if it isn't shown. Returns (commands, the pane it returns to)."""
+        if it isn't shown. Returns commands, the return pane and whether this
+        agent has splits."""
         r = self.c.run(f"display-message -p -t {pane} "
-                       "'#{@agent_popup_home}\t#{@agent_popup_return}\t#{pane_width}\t#{pane_height}'")
-        home, back, pw, ph = (r.text.split("\t") + ["", "", "", ""])[:4]
+                       "'#{@agent_popup_home}\t#{@agent_popup_return}\t#{pane_width}\t#{pane_height}\t#{?@agent_popup_tree,1,0}'")
+        home, back, pw, ph, group = (r.text.split("\t") + [""] * 5)[:5]
+        grouped = group == "1"
         if r.error or not home:
-            return [], ""
+            return [], "", grouped
         target = quote("=" + home + ":")
         unset = [f"set-option -pu -t {pane} @agent_popup_home",
                  f"set-option -pu -t {pane} @agent_popup_return",
@@ -165,10 +167,12 @@ class Picker:
         placeholder = r.text.strip()
         if r.error or not placeholder.startswith("%"):
             # Its session is gone: it stays where it is, an ordinary pane.
-            return unset, back
+            return unset, back, grouped
+        if grouped:
+            subprocess.run([os.path.join(SCRIPTS, "popup-layout"), "stash", pane], check=True)
         return [f"resize-window -t {target} -x {pw} -y {ph}",
                 f"swap-pane -d -s {pane} -t {placeholder}",
-                f"kill-pane -t {placeholder}"] + unset, back
+                f"kill-pane -t {placeholder}"] + unset, back, grouped
 
     def setup(self):
         """Where the picker was opened, and its place: where a shown agent
@@ -182,7 +186,7 @@ class Picker:
         r = self.c.run(f"list-panes -t {self.window} -f '#{{@agent_popup_home}}' -F '#{{pane_id}}'")
         cmds = []
         for pane in r.text.split():
-            more, back = self.send_home_cmds(pane)
+            more, back, _ = self.send_home_cmds(pane)
             cmds += more
             self.shown_before = pane
             if back.startswith("%"):
@@ -376,7 +380,7 @@ class Picker:
             return
         # Shown in another window: home first, as floating.sh does. And the
         # window as it is now: it may have been resized since the picker opened.
-        home_cmds, _ = self.send_home_cmds(a.pane)
+        home_cmds, _, grouped = self.send_home_cmds(a.pane)
         if home_cmds:
             self.c.send(*home_cmds)[-1].wait()
         self.measure()
@@ -402,6 +406,8 @@ class Picker:
                     f"select-pane -t {a.pane}",
                     # Looked at: its bell no longer counts.
                     f"kill-session -C -t {quote('=' + a.name)}")[-1].wait()
+        if grouped:
+            subprocess.run([os.path.join(SCRIPTS, "popup-layout"), "restore", a.pane], check=True)
 
     def stop(self, a):
         """ctrl-x: a session goes entirely, and each of its panes' process
@@ -418,7 +424,7 @@ class Picker:
             return
         # Shown somewhere, its session holds only its placeholder: home
         # first, so it goes with the session.
-        home_cmds, _ = self.send_home_cmds(a.pane)
+        home_cmds, _, _ = self.send_home_cmds(a.pane)
         if home_cmds:
             self.c.send(*home_cmds)[-1].wait()
         r = self.c.run(f"list-panes -s -t {quote('=' + a.name)} -F '#{{pane_pid}}'")

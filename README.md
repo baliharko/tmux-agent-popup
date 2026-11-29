@@ -161,6 +161,17 @@ kills, so an agent shown in a window killed any other way, from the command
 prompt or a script, goes with it. Add other keys of yours that kill windows
 to `@agent_popup_guard_keys`.
 
+With the stock split bindings, `prefix %` and `prefix "` split a focused
+agent or one of its popup panes. A closed split gives its space back to
+the surviving pane or branch. Hiding and reopening the agent preserves
+its split layout and running processes.
+
+Custom split bindings can call `scripts/popup-layout split` with the
+focused pane ID and axis (`h` or `v`) when `@agent_popup_home` or
+`@agent_popup_split_owner` is set on that pane. Custom directional bindings
+can call `scripts/popup-layout focus` with the pane ID and direction
+(`L`, `D`, `U`, or `R`) under the same condition.
+
 An agent is shown in one place at a time: showing it in another terminal
 moves it there. If your terminal ends up in an agent's own session, as
 `tmux attach` can when that's the session used last, `prefix a` takes you to

@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Manage splits explicitly created inside a floating agent."""
+import json
+import subprocess
+import sys
+
+
+def tmux(*args):
+    return subprocess.check_output(["tmux", *args], text=True).rstrip("\n")
+
+
+def batch(commands):
+    args = []
+    for command in commands:
+        if args:
+            args.append(";")
+        args.extend(map(str, command))
+    if args:
+        return tmux(*args)
+    return ""
+
+
+def leaves(tree):
+    if isinstance(tree, str):
+        yield tree
+    else:
+        yield from leaves(tree[1])
+        yield from leaves(tree[2])
+
+
+def prune(tree, live):
+    if isinstance(tree, str):
+        return tree if tree in live else None
+    axis, first, second = tree
+    first, second = prune(first, live), prune(second, live)
+    return [axis, first, second] if first and second else first or second
+
+
+def insert(tree, pane, axis, child):
+    if isinstance(tree, str):
+        return [axis, pane, child] if tree == pane else tree
+    return [tree[0], insert(tree[1], pane, axis, child), insert(tree[2], pane, axis, child)]
+
+
+def positions(tree, rect):
+    if isinstance(tree, str):
+        yield tree, rect
+        return
+    axis, first, second = tree
+    x, y, w, h = rect
+    if axis == "h":
+        half = w // 2
+        yield from positions(first, (x, y, half, h))
+        yield from positions(second, (x + half, y, w - half, h))
+    else:
+        half = h // 2
+        yield from positions(first, (x, y, w, half))
+        yield from positions(second, (x, y + half, w, h - half))
+
+
+def geometry(pane, rect):
+    x, y, w, h = rect
+    return [
+        ["resize-pane", "-t", pane, "-x", w, "-y", h],
+        ["move-pane", "-t", pane, "-X", x, "-Y", y],
+    ]
+
+
+class Popup:
+    def __init__(self, root):
+        self.root = root
+        result = tmux("display-message", "-p", "-t", root,
+                      "#{window_id}|#{@agent_popup_home}|#{@agent_popup_tree}|"
+                      "#{window_width}|#{window_height}|#{@agent_popup_width}|#{@agent_popup_height}|"
+                      "#{pane-border-lines}|#{pane-border-style}|#{pane-active-border-style}")
+        (self.window, self.home, tree, width, height, opt_w, opt_h,
+         self.lines, self.style, self.active_style) = result.split("|", 9)
+        self.tree = json.loads(tree) if tree else root
+        width, height = int(width), int(height)
+
+        def size(value, extent, minimum):
+            value = value or "90%"
+            length = extent * int(value[:-1]) // 100 if value.endswith("%") else int(value)
+            return min(extent, max(length, minimum))
+
+        w, h = size(opt_w, width, 10), size(opt_h, height, 5)
+        self.room = ((width - w) // 2, (height - h) // 2, w, h)
+
+    def owned(self, target, session=False):
+        return {
+            pane
+            for pane, owner in (row.split() for row in tmux(
+                "list-panes", *(["-s"] if session else []), "-t", target, "-F",
+                "#{pane_id} #{?@agent_popup_split_owner,#{@agent_popup_split_owner},-}",
+            ).splitlines())
+            if owner == self.root
+        }
+
+    def save(self, tree):
+        return ["set-option", "-p", "-t", self.root, "@agent_popup_tree",
+                "" if tree == self.root else json.dumps(tree, separators=(",", ":"))]
+
+    def layout(self, tree):
+        rects = dict(positions(tree, self.room))
+        minimum = 1 if self.lines == "none" else 3
+        if any(min(rect[2:]) < minimum for rect in rects.values()):
+            return []
+        return [command for pane, rect in rects.items() for command in geometry(pane, rect)]
+
+    def split(self, pane, axis):
+        live = self.owned(self.window) | {self.root}
+        tree = prune(self.tree, live)
+        if pane not in set(leaves(tree)):
+            return
+        expanded = insert(tree, pane, axis, "new")
+        rect = dict(positions(expanded, self.room))
+        if not self.layout(expanded):
+            tmux("display-message", "Popup pane is too small to split")
+            return
+        child = batch([
+            self.create(self.window, rect["new"], "-c", "#{pane_current_path}", target=pane),
+            ["set-option", "-p", "@agent_popup_split_owner", self.root],
+        ])
+        tree = insert(tree, pane, axis, child)
+        batch([self.save(tree), *self.layout(tree)])
+
+    def create(self, window, rect, *command, target=None, detached=False):
+        x, y, w, h = rect
+        return [
+            "new-pane", *(["-d"] if detached else []), "-P", "-F", "#{pane_id}",
+            "-t", target or window, "-x", w, "-y", h, "-X", x, "-Y", y,
+            "-B", self.lines, "-S", self.active_style, "-R", self.style, *command,
+        ]
+
+    def fit(self, only_changed=False):
+        phase = tmux("display-message", "-p", "-t", self.root, "#{@agent_popup_group_stashed}")
+        if phase:
+            if phase == "pending" and not only_changed:
+                self.restore()
+            return
+        live = self.owned(self.window) | {self.root}
+        tree = prune(self.tree, live)
+        if not only_changed or self.tree != tree:
+            batch([self.save(tree), *self.layout(tree)])
+
+    def stash(self):
+        live = self.owned(self.window)
+        companions = [pane for pane in leaves(self.tree) if pane in live]
+        if companions:
+            focused = tmux("display-message", "-p", "-t", self.window, "#{pane_id}")
+            batch([
+                ["set-option", "-p", "-t", self.root, "@agent_popup_group_stashed", "1"],
+                ["set-option", "-p", "-t", self.root, "@agent_popup_group_focus", focused],
+                *[["break-pane", "-d", "-s", pane, "-t", f"={self.home}:", "-n", "popup-split"]
+                  for pane in companions],
+            ])
+
+    def restore(self):
+        hidden = self.owned("=" + self.home + ":", session=True)
+        live = self.owned(self.window)
+        tree = prune(self.tree, hidden | live | {self.root})
+        if not self.layout(tree):
+            batch([["set-option", "-p", "-t", self.root, "@agent_popup_group_stashed", "pending"]])
+            return
+        rects = dict(positions(tree, self.room))
+        for pane, rect in rects.items():
+            if pane in hidden:
+                slot = batch([self.create(self.window, rect, "exec sleep 2147483647", detached=True)])
+                batch([["swap-pane", "-d", "-s", pane, "-t", slot], ["kill-pane", "-t", slot]])
+        focus = tmux("display-message", "-p", "-t", self.root, "#{@agent_popup_group_focus}")
+        batch([self.save(tree), *self.layout(tree),
+               ["set-option", "-pu", "-t", self.root, "@agent_popup_group_stashed"],
+               ["select-pane", "-t", focus if focus in rects else self.root]])
+
+    def focus(self, pane, direction):
+        rects = dict(positions(prune(self.tree, self.owned(self.window) | {self.root}), self.room))
+        if pane not in rects:
+            return
+
+        def axes(rect):
+            x, y, w, h = rect
+            if direction in ("U", "D"):
+                x, y, w, h = y, x, h, w
+            if direction in ("U", "L"):
+                x = -x - w
+            return x, x + w, y, y + h
+
+        _, edge, lo, hi = axes(rects[pane])
+        candidates = []
+        for other, rect in rects.items():
+            start, _, near, far = axes(rect)
+            overlap = min(hi, far) - max(lo, near)
+            if other != pane and start >= edge and overlap > 0:
+                candidates.append((start - edge, -overlap, other))
+        if candidates:
+            tmux("select-pane", "-t", min(candidates)[2])
+
+
+def main(action, target=None, direction=None):
+    if action == "reconcile":
+        roots = tmux("list-panes", "-a", "-f", "#{&&:#{@agent_popup_home},#{@agent_popup_tree}}",
+                     "-F", "#{pane_id}")
+        for root in set(roots.splitlines()):
+            Popup(root).fit(only_changed=True)
+        return
+    root = tmux("display-message", "-p", "-t", target,
+                "#{?@agent_popup_home,#{pane_id},#{@agent_popup_split_owner}}")
+    if not root:
+        return
+    popup = Popup(root)
+    if not popup.home:
+        return
+    if action in ("split", "focus"):
+        getattr(popup, action)(target, direction)
+    else:
+        getattr(popup, action)()
+
+
+if __name__ == "__main__":
+    try:
+        main(*sys.argv[1:])
+    except subprocess.CalledProcessError:
+        sys.exit(1)

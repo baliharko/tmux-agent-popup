@@ -385,6 +385,56 @@ press '\x02d'
 check 'prefix d on a shown agent hides it, rather than detaching' nothing_shown
 check '... focus back on the pane under it' [ "$(t display-message -p -t main: '#{pane_floating_flag}')" = 0 ]
 
+echo "floating agent splits"
+press '\x02a'
+wait_for shown claude
+split_agent="$(t display-message -p -t main: '#{pane_id}')"
+split_size() { t display-message -p -t "$1" '#{pane_width}x#{pane_height}'; }
+active_split_from() {
+  local active
+  active="$(t display-message -p -t main: '#{pane_id}')"
+  [ "$active" != "$1" ] &&
+    [ "$(t display-message -p -t "$active" '#{@agent_popup_split_owner}')" = "$split_agent" ]
+}
+original_size="$(split_size "$split_agent")"
+unrelated="$(t new-pane -d -P -F '#{pane_id}' -t main: -X 10 -Y 5 -x 35 -y 12 'exec sleep 600')"
+press '\x02%'
+wait_for active_split_from "$split_agent"
+split_right="$(t display-message -p -t main: '#{pane_id}')"
+check 'a split records its agent owner' [ "$(t display-message -p -t "$split_right" '#{@agent_popup_split_owner}')" = "$split_agent" ]
+right_size="$(split_size "$split_right")"
+press '\x02"'
+wait_for active_split_from "$split_right"
+split_below="$(t display-message -p -t main: '#{pane_id}')"
+t kill-pane -t "$split_below"
+same_split_size() { [ "$(split_size "$1")" = "$2" ]; }
+check 'killing a nested split restores its sibling' same_split_size "$split_right" "$right_size"
+press '\x02"'
+wait_for active_split_from "$split_right"
+split_below="$(t display-message -p -t main: '#{pane_id}')"
+split_below_pid="$(t display-message -p -t "$split_below" '#{pane_pid}')"
+in_main() { [ "$(t display-message -p -t "$1" '#{session_name}')" = main ]; }
+split_is_hidden() { [ "$(t display-message -p -t "$1" '#{session_name}')" = "$(session_for claude)" ]; }
+press '\x02a'
+check 'hiding the agent hides the nested split' split_is_hidden "$split_below"
+check 'hiding the agent leaves an unrelated float in its window' in_main "$unrelated"
+press '\x02a'
+check 'showing the popup brings the same nested split back' in_main "$split_below"
+check 'the nested split process survives hide and show' [ "$(t display-message -p -t "$split_below" '#{pane_pid}')" = "$split_below_pid" ]
+press '\x02u'
+check 'the picker sends the nested split home too' split_is_hidden "$split_below"
+wait_for screen_has 'Claude Code'
+press '\r'
+check 'the picker brings the same nested split back' in_main "$split_below"
+t set-option -p -t "$split_below" remain-on-exit off
+t send-keys -t "$split_below" 'exit' Enter
+check 'exiting a nested split restores its sibling' same_split_size "$split_right" "$right_size"
+t kill-pane -t "$split_right"
+check 'closing the last split restores the full popup' same_split_size "$split_agent" "$original_size"
+t kill-pane -t "$unrelated"
+press '\x02a'
+wait_for nothing_shown
+
 echo "several agents"
 press '\x02A'
 check 'prefix A opens the menu' screen_has 'Agents'

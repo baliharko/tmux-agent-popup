@@ -8,5 +8,5 @@ shellcheck -x agent-popup.tmux scripts/choose-agent scripts/choose-session \
   scripts/float-reap scripts/float-resize scripts/floating.sh scripts/helpers.sh \
   scripts/menu scripts/open-agent scripts/resize-popup scripts/status scripts/toggle \
   tests/run tests/check
-"$PYTHON" -m py_compile scripts/agents.py scripts/agentstate.py scripts/tmuxcm.py
+"$PYTHON" -m py_compile scripts/agents.py scripts/agentstate.py scripts/tmuxcm.py scripts/popup-layout
 tests/run

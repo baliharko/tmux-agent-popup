@@ -197,3 +197,36 @@ for key in $(get_option @agent_popup_dismiss_keys 'd'); do
 done
 set +f
 rm -f "$copied"
+
+# A stock split keeps its normal behavior outside an agent. Custom bindings
+# can call popup-layout with their explicit target pane and axis.
+if command -v python3 >/dev/null 2>&1; then
+  tmux set-option -g @agent_popup_group_layout on
+  for key in '%' '"'; do
+    split='split-window'
+    axis=v
+    if [ "$key" = '%' ]; then
+      split='split-window -h'
+      axis=h
+    fi
+    command="$(tmux list-keys -T prefix "$key" |
+      sed -E 's/^bind-key[[:space:]]+-T[[:space:]]+prefix[[:space:]]+[^[:space:]]+[[:space:]]+//')"
+    if [ "$command" = "$split" ]; then
+      tmux bind-key -T prefix "$key" if-shell -F '#{||:#{@agent_popup_home},#{@agent_popup_split_owner}}' \
+        "run-shell \"#{q:@agent_popup_dir}/scripts/popup-layout split #{q:pane_id} $axis\"" "$split"
+    fi
+  done
+
+  reconcile="if-shell -F '#{S:#{W:#{P:#{?#{@agent_popup_tree},1,}}}}' {
+    run-shell -b \"#{q:@agent_popup_dir}/scripts/popup-layout reconcile\"
+  }"
+  for event in pane-exited after-kill-pane; do
+    index="$(tmux show-hooks -g "$event" |
+      sed -n "s/^$event\\[\\([0-9]*\\)\\] .*scripts\\/popup-layout reconcile.*/\\1/p" | head -n 1)"
+    if [ -n "$index" ]; then
+      tmux set-hook -g "${event}[$index]" "$reconcile"
+    else
+      tmux set-hook -ga "$event" "$reconcile"
+    fi
+  done
+fi
