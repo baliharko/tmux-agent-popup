@@ -2,26 +2,27 @@
 
 [![CI](https://github.com/baliharko/tmux-agent-popup/actions/workflows/ci.yml/badge.svg)](https://github.com/baliharko/tmux-agent-popup/actions/workflows/ci.yml)
 
-Open coding agents (Claude Code, Codex, GitHub Copilot CLI, OpenCode, Pi, or
-anything else you configure) in a large centered floating pane over your
-tmux window.
+Coding agents one key away in tmux: Claude Code, Codex, GitHub Copilot CLI,
+OpenCode, Pi, or anything else you configure.
 
-Each agent runs in its own tmux session per project directory, or several
-side by side if you like. Hide it and the agent keeps working; bring it back
-and you're where you left off. The agent is shown as itself, in a real tmux
-pane: tmux draws it as fast as the agent writes, with its own cursor,
-colours and scrollback.
+`prefix a` brings up the agent for the directory you're in, in a large
+floating pane over your window. Press it again and the agent goes away but
+keeps running in its own tmux session, one per project; bring it back and
+you're where you left off. `prefix u` shows every agent you have running,
+with a live preview of each, and what it's doing: working, idle, or waiting
+for you.
+
+Agents are shown as real tmux panes, so they draw as fast as they write,
+with their own cursor, colours and scrollback.
 
 Inspired by [craftzdog/tmux-claude-hatch](https://github.com/craftzdog/tmux-claude-hatch).
 
 ## Requirements
 
-- tmux 3.8 or newer, for floating panes. On older tmux, use release 0.2,
-  which shows agents in popups.
+- tmux 3.8 or newer (for floating panes)
 - bash (the macOS system bash 3.2 is fine)
-- Python 3 (3.9 or newer, standard library only), for the session picker and
-  the status line
-- A Powerline or Nerd Font for the chevrons in the titles
+- Python 3.9 or newer, standard library only
+- A Powerline or Nerd Font, for the chevrons in the titles
 
 ## Install
 
@@ -31,8 +32,8 @@ With [TPM](https://github.com/tmux-plugins/tpm):
 set -g @plugin 'baliharko/tmux-agent-popup'
 ```
 
-Then press `prefix + I` to install it. Later, `prefix + U` updates it to the
-latest version (both are TPM's own keys).
+Then press `prefix I` to install it. `prefix U` updates it later (both are
+TPM's own keys).
 
 Manually:
 
@@ -46,69 +47,60 @@ run-shell ~/.tmux/plugins/tmux-agent-popup/agent-popup.tmux
 
 ## Usage
 
-| Keys       | Action                                           |
-| ---------- | ------------------------------------------------ |
-| `prefix a` | Show or hide the agent for the current directory |
-| `prefix A` | Pick an agent from the menu                      |
-| `prefix u` | Pick from all running agents, or start a new one |
+| Keys       | Action                                              |
+| ---------- | --------------------------------------------------- |
+| `prefix a` | Show or hide the agent for the current directory    |
+| `prefix A` | The agent menu: start or show an agent here         |
+| `prefix u` | The picker: every running agent, with a preview     |
 
-The first time you press `prefix a` in a directory, a menu asks which agent
-to start. After that, `prefix a` shows that agent, floating over your
-window with the keyboard, and hides it again (the agent keeps running).
-Whatever floats there, an agent or the picker, `prefix a` closes it.
+The first time you press `prefix a` in a directory, the menu asks which
+agent to start. After that, `prefix a` shows that agent with the keyboard,
+and hides it again. Whatever floats over the window, an agent or the
+picker, `prefix a` closes it.
 
 To run a different agent in the same directory, press `prefix A`. Agents
-already running there are marked with `●`. Once several are running,
-`prefix a` shows the one you used last. One agent is shown per window:
+already running there are marked with `●`. With several running, `prefix a`
+shows the one you used last. One agent is shown in a window at a time:
 showing another puts the first one away.
 
-To run the same agent more than once in a directory, say two Claude Codes
-on separate tasks, highlight it in the `prefix A` menu and press `n`. Each
-session after the first is numbered: it's titled `Claude Code #2`, and the
-picker lists it that way. Picking an agent in the menu as usual shows its
-session you used last, as `prefix a` does; to get to another, use the
-picker (`prefix u`).
+To run the same agent more than once in a directory, say two Claude Codes on
+separate tasks, highlight it in the menu and press `n`. Each session after
+the first is numbered, `Claude Code #2`. Picking an agent in the menu shows
+its session you used last, as `prefix a` does; to get to another, use the
+picker.
 
-Quitting the agent itself closes it and ends its session. `prefix d` on a
-shown agent hides it too, rather than detaching your terminal.
+Quitting the agent ends its session. `prefix d` on a shown agent hides it
+rather than detaching your terminal.
 
-In the menu, press an item's number to pick it, or move with `j`/`k` or the
-arrow keys and pick with `l`, `→` or `enter`; `n` picks it for a new
-session. `h` or `←` goes back to the
-menu before (see Local models), or closes the first one, as `q` and `esc`
+### The agent menu
+
+Press an item's number to pick it, or move with `j`/`k` or the arrow keys
+and pick with `l`, `→` or `enter`; `n` picks it for a new session. `h` or
+`←` goes back to the menu before, or closes the first one, as `q` and `esc`
 do. A mouse click picks too.
 
 ### Local models
 
-With [ollama](https://ollama.com) installed, the `prefix A` menu ends with
+With [ollama](https://ollama.com) installed, the menu ends with
 **Local model ›**, for an agent running on a model on your own machine. It
 asks which agent, then which of the models you've downloaded (`ollama
 list`), the one you used last first, and starts the agent with `ollama
-launch <agent> --model <model>`. `l` and `h` (or the arrow keys) go back
-and forth between the three menus, and numbers work in each: with the five
+launch <agent> --model <model>`. Numbers work in each menu: with the five
 built-in agents, `prefix A 6 3 1` starts Copilot on the first model.
 
-An agent on a local model has a session of its own, so it runs next to the
-agent's usual one in the same directory. It's titled with the model
-(`Copilot · qwen3.5:35b-a3b-coding-nvfp4`), and the picker shows it after
-the agent's name. `prefix a` shows it like any other agent; to switch
-models, quit the agent and pick another. While one runs, the menus mark it
-with `●`, and picking it again shows it without asking for a model. `n`
-on it asks for one, and starts another session next to it: on another
-model, if you like.
+An agent on a local model has a session of its own, next to the agent's
+usual one in the same directory, and is titled with the model
+(`Copilot · qwen3.5:35b-a3b-coding-nvfp4`). `prefix a` shows it like any
+other agent; to switch models, quit it and pick another. Picking it again in
+the menu shows it without asking for a model; `n` on it starts another
+session, on another model if you like.
 
-### Session picker
+### The picker
 
-`prefix u` lists every running agent: the plugin's own sessions, and agents
-you started yourself in an ordinary pane. With no agent running, it brings
-up the agent menu instead, as `prefix A` does.
-
-The picker takes the place of a shown agent: one box, the selected agent's
-screen at the top and the list below. An agent shown in the window goes
-home while it's open. The preview follows the agent as it works, redrawing
-only what changed, as often as 60 times a second; it starts no programs as
-you move or as agents write. Opening an agent closes the picker and shows
-the agent itself in its place.
+`prefix u` opens the picker where agents are shown: the selected agent's
+screen at the top, and the list of every running agent below. The preview
+follows the agent as it works. With no agent running, `prefix u` brings up
+the menu instead.
 
 ```
 ● waiting  Claude Code  api                  ~/dev/api
@@ -116,56 +108,69 @@ the agent itself in its place.
 ● idle     Copilot      dotfiles             pane 0:0.0  ~/dotfiles
 ```
 
-- **waiting**: the agent needs you. Claude Code reports this itself when it
-  asks for permission or asks you a question (read through `claude
-  agents`). Other agents are waiting while the bottom of their screen shows
-  a prompt that esc cancels ("esc to cancel"), as Copilot's and Codex's
-  approvals and questions do. Any agent also shows as waiting if it rang the
-  terminal bell since you last looked at it; showing it clears that. Nothing
-  else happens: no notification, no sound, just the mark in the list.
-- **working**: Claude Code says it's busy, or the bottom of the agent's
-  screen offers to interrupt it ("esc to interrupt" or "esc interrupt"), as
-  Claude Code, Codex and Copilot do while they work.
-- **idle**: neither; typically finished and ready for your next prompt.
+| Key                  | Action                                                    |
+| -------------------- | --------------------------------------------------------- |
+| `j` / `k`            | Move down / up                                            |
+| `g` / `G`            | First / last agent                                        |
+| `l` / `enter`        | Open the agent (or switch to its pane, see below)         |
+| `/`                  | Search; `esc` goes back to moving and keeps the filter    |
+| `n`                  | The agent menu, for the pane the picker was opened from   |
+| `ctrl-x`             | Stop the agent                                            |
+| `h` / `q` / `esc`    | Close (as do `prefix a` and `prefix u`)                   |
 
-The list updates as agents write: tmux tells the picker which ones were
-active, once a second, and it reads only those. The plugin's sessions come
-first, most recently used at the top, then agents in ordinary panes.
+Opening an agent shows it in the picker's place. `ctrl-x` ends a session's
+agent with its whole session, and stops an agent you started yourself in its
+pane, leaving the pane. In the menu that `n` brings up, `h` goes back to the
+picker.
 
-`pane 0:2.0` is the pane (session:window.pane) where an agent you started
-yourself is running. The picker finds those by process name: a process
-named like one of the agents in `@agent_popup_agents`, or a node, bun, deno
-or python script of that name, every three seconds. An agent whose name
-differs from its program's isn't found this way.
+Each agent is marked with what it's doing:
 
-With `focus-events on` in your tmux config, which lets tmux know when your
-terminal is in the background, the picker stops looking for agents and
-copying screens while it is. After `@agent_popup_picker_timeout` seconds in
-the background (30 minutes by default, `0` for never) it closes.
+- **waiting**: it needs you. Claude Code reports this itself when it asks
+  for permission or a question (read through `claude agents`). Other agents
+  are waiting while the bottom of their screen shows a prompt that esc
+  cancels ("esc to cancel"), as Copilot's and Codex's approvals do. Any
+  agent is also waiting if it rang the terminal bell since you last looked
+  at it.
+- **working**: Claude Code says it's busy, or the bottom of the screen
+  offers to interrupt ("esc to interrupt"), as Claude Code, Codex and
+  Copilot do while they work.
+- **idle**: neither; typically done and ready for your next prompt.
 
-| Key                  | Action                                                   |
-| -------------------- | -------------------------------------------------------- |
-| `j` / `k`            | Move down / up                                           |
-| `l` / `enter`        | Open the agent, or switch to its pane                    |
-| `h` / `q` / `esc`    | Close the picker (as do `prefix a` and `prefix u`)       |
-| `g` / `G`            | First / last agent                                       |
-| `n`                  | New agent: the agent menu, for the pane you were in      |
-| `/`                  | Search                                                   |
-| `ctrl-x`             | Stop it: the whole session, or just the agent in a pane  |
+The plugin's own sessions come first, the one used last at the top. Agents
+you started yourself in an ordinary pane follow, marked with their pane
+(`pane 0:2.0`, session:window.pane); opening one switches your terminal to
+that pane. The picker finds them by process name: a program named like one
+of `@agent_popup_agents`, or a node, bun, deno or python script of that
+name.
 
-`n` swaps the picker for the `prefix A` menu, for the directory of the pane
-under the picker. `h` there goes back to the picker.
+With `focus-events on` in your tmux config, the picker rests while your
+terminal is in the background, and closes after
+`@agent_popup_picker_timeout` seconds there (30 minutes by default, `0` for
+never).
 
-In search, every key types into the filter, and `enter` opens the
-highlighted match. `esc` goes back to moving, keeping the filter, so you can
-move through the matches with `j` and `k`; the key hints then start with the
-filter.
+### Working with a shown agent
+
+A shown agent is a pane of your window, so tmux's keys work as everywhere:
+`prefix [` scrolls back through its output, `prefix n` moves to the next
+window (the agent stays shown over the window it was in), `prefix c` opens a
+window in your session.
+
+`prefix &` first puts the window's agent back in its session, then asks
+whether to kill the window as usual. tmux kills every pane in a window it
+kills, so an agent shown in a window killed any other way, from the command
+prompt or a script, goes with it. Add other keys of yours that kill windows
+to `@agent_popup_guard_keys`.
+
+An agent is shown in one place at a time: showing it in another terminal
+moves it there. If your terminal ends up in an agent's own session, as
+`tmux attach` can when that's the session used last, `prefix a` takes you to
+your own session, or a new one in the agent's directory, and shows the agent
+there.
 
 ### Status line
 
-`scripts/status` shows how many agents are waiting, working and idle, as
-the picker marks them, for your tmux status line: a light in the picker's
-colours and a count for each.
+`scripts/status` prints how many agents are waiting, working and idle, as
+the picker marks them: a light in the picker's colours and a count for each.
 
 ```
 ● 1  ● 2  ● 1        red: waiting · yellow: working · green: idle
@@ -190,57 +195,40 @@ set -g @dracula-custom-plugin-colors "dark_gray white"  # lights on a dark backg
 ```
 
 Use your plugin path. tmux reruns the script every `status-interval`
-seconds. Claude Code status is queried only when a Claude agent is present,
-shared with the picker for three seconds, and limited to a two-second wait.
-If the lookup times out, the screen and bell determine its state.
-
-### Moving around with an agent shown
-
-A shown agent is a pane of your window, so tmux's keys work as everywhere:
-`prefix n` moves to the next window, leaving the agent shown over the one
-you left, `prefix c` opens a window in your session, and `prefix [` scrolls
-back through the agent's output. Two keys are adjusted:
-
-- `prefix d` on a shown agent hides it, rather than detaching your terminal.
-  Set `@agent_popup_dismiss_keys` to change the list.
-- `prefix &` (kill the window) first puts the window's agent back in its own
-  session, then asks as usual. tmux kills every pane in a window it kills,
-  and runs nothing before that, so an agent shown in a window killed any
-  other way, from the command prompt or a script, goes with it. Set
-  `@agent_popup_guard_keys` to guard other keys of yours.
-
-An agent can be shown in one place at a time: showing it on another
-terminal moves it there.
+seconds. It asks Claude Code for its status only when a Claude Code agent
+runs, shares the answer with the picker for three seconds, and waits at
+most two seconds for it.
 
 ## Options
 
 ```tmux
-set -g @agent_popup_key        'a'        # show or hide, after prefix
-set -g @agent_popup_menu_key   'A'        # agent menu, after prefix
-set -g @agent_popup_picker_key 'u'        # session picker, after prefix
-set -g @agent_popup_picker_timeout '1800' # close the picker after this many seconds in the background; 0: never
-set -g @agent_popup_root_key   ''         # show or hide without prefix, e.g. 'M-a'
-set -g @agent_popup_width      '90%'
-set -g @agent_popup_height     '90%'
-set -g @agent_popup_border     'rounded'  # single, double, heavy, simple (rounded: single for agents)
-set -g @agent_popup_border_style 'fg=green' # frame and title colour
-set -g @agent_popup_status     'off'      # status bar in the agent's own session
-set -g @agent_popup_dismiss_keys 'd'      # keys that hide a shown agent
-set -g @agent_popup_guard_keys '&'        # keys that put agents away first
+set -g @agent_popup_key            'a'        # show or hide, after prefix
+set -g @agent_popup_menu_key       'A'        # agent menu, after prefix
+set -g @agent_popup_picker_key     'u'        # picker, after prefix
+set -g @agent_popup_root_key       ''         # show or hide without prefix, e.g. 'M-a'
+set -g @agent_popup_width          '90%'
+set -g @agent_popup_height         '90%'
+set -g @agent_popup_border         'rounded'  # rounded, single, double, heavy or simple
+set -g @agent_popup_border_style   'fg=green' # frame and title colour
+set -g @agent_popup_status         'off'      # status bar in the agents' own sessions
+set -g @agent_popup_picker_timeout '1800'     # close the picker after this many seconds in the background; 0: never
+set -g @agent_popup_dismiss_keys   'd'        # keys that hide a shown agent instead of their usual action
+set -g @agent_popup_guard_keys     '&'        # keys that put the window's agent away first
 
-set -g @agent_popup_claude_cmd  'claude'
-set -g @agent_popup_codex_cmd   'codex'
-set -g @agent_popup_copilot_cmd 'copilot'
+set -g @agent_popup_agents       'claude codex copilot opencode pi'
+set -g @agent_popup_claude_cmd   'claude'
+set -g @agent_popup_codex_cmd    'codex'
+set -g @agent_popup_copilot_cmd  'copilot'
 set -g @agent_popup_opencode_cmd 'opencode'
-set -g @agent_popup_pi_cmd      'pi'
+set -g @agent_popup_pi_cmd       'pi'
 
 set -g @agent_popup_local_agents 'claude codex copilot opencode pi' # under Local model
 set -g @agent_popup_local_cmd    'ollama launch'
 ```
 
-@agent_popup_root_key` binds the toggle without the prefix. The key is then
-taken from every program running in tmux, so pick one you don't use. On macOS,
-`M-` keys need your terminal to send Option as Alt.
+`@agent_popup_root_key` binds the toggle without the prefix. The key is then
+taken from every program running in tmux, so pick one you don't use. On
+macOS, `M-` keys need your terminal to send Option as Alt.
 
 Commands can include arguments or wrappers:
 
@@ -248,20 +236,18 @@ Commands can include arguments or wrappers:
 set -g @agent_popup_claude_cmd 'claude --dangerously-skip-permissions'
 ```
 
-`@agent_popup_local_agents` lists the agents offered under Local model. By
-default it's the built-in agents you have in `@agent_popup_agents`, which
-`ollama launch` can all start; add others it can launch (e.g. `qwen`) by name.
-`@agent_popup_local_cmd` is the start of their command,
-followed by the agent and `--model <model>`, and takes wrappers like the
-others: `'direnv exec . ollama launch'`.
+`@agent_popup_local_agents` lists the agents offered under Local model: by
+default the built-in agents in `@agent_popup_agents`, which `ollama launch`
+can all start; add others it can launch (e.g. `qwen`) by name.
+`@agent_popup_local_cmd` is the start of their command, followed by the
+agent and `--model <model>`, and takes wrappers like the others:
+`'direnv exec . ollama launch'`.
 
-The frame of shown agents, the picker and the agent menu, title included, is
-in your terminal's green. `@agent_popup_border_style` takes any tmux style,
-e.g. `fg=#7e9cd8`. Pane frames have no rounded corners, so `rounded` gives
-agents and the picker single lines; the menu keeps it. The menu's other
-colours follow `menu-style` and `menu-selected-style`: the menus are the
-plugin's own, drawn in a popup like tmux's menus, since those can't be given
-keys.
+Frames are in your terminal's green; `@agent_popup_border_style` takes any
+tmux style, e.g. `fg=#7e9cd8`. tmux draws pane frames without rounded
+corners, so `rounded` gives agents and the picker single lines, and the
+agent menu rounded ones. The menu's other colours follow `menu-style` and
+`menu-selected-style`.
 
 ## Adding an agent
 
@@ -277,39 +263,32 @@ The same `_cmd` and `_label` options override the built-in agents.
 
 ## Notes
 
-- Agents ask the terminal for its colours to fit their screens to it, and
-  tmux answers for a pane in a window a terminal shows. So a new agent
-  starts already shown, and gets your terminal's colours; a see-through
-  terminal shows through it as anywhere else. (`@agent_popup_transparent`
-  and the colour probing of earlier versions are no longer needed.)
 - Agent sessions are named `agent-<agent>-<directory>-<hash>`, with `-2`,
-  `-3` and so on after it for more than one of an agent in a directory,
-  and appear in `prefix s` like any other session. If your terminal ends up
-  in one (`tmux attach` picks the session used last), `prefix a` takes it to
-  your own session used last, or a new one in the agent's directory, and
-  shows the agent there.
-- Agents are started by the tmux server, so they get the environment tmux was
-  started with, not your pane's. For per-project environments, wrap the
+  `-3` and so on after it for more than one of an agent in a directory, and
+  appear in `prefix s` like any other session.
+- Agents are started by the tmux server, so they get the environment tmux
+  was started with, not your pane's. For per-project environments, wrap the
   command: `'direnv exec . claude'` or `'mise exec -- claude'`.
+- A new agent starts already shown, so tmux can answer its questions about
+  your terminal's colours. A see-through terminal shows through agents as
+  through any pane.
 - If an agent exits as soon as it starts (a typo in a flag, say), you get a
-  message instead of a popup. Run the command in a shell to see its error.
+  message instead. Run the command in a shell to see its error.
 - Keep API keys out of the `_cmd` options: tmux options are readable by
   anything that can talk to your tmux server. Let the agents read keys from
   their usual config or environment.
-- A shown agent fits its window again when the window is resized, through a
-  `window-resized` hook added next to any of yours. While hidden, an agent
-  keeps the size it was shown at, so showing it again doesn't redraw it.
+- A shown agent and the picker fit the window again when it's resized; a
+  hidden agent keeps the size it was shown at.
 - `destroy-unattached on` destroys agent sessions as soon as they are
   created, so the plugin can't work with it.
 
 ## Troubleshooting
 
-### Bright menu backgrounds after a terminal or tmux update
+### Bright menu colours with tmux 3.8
 
-tmux 3.8 introduced theme-based popup and menu colours. If it detects a
-light theme while your terminal uses a dark background, the agent menu can
-appear too bright. Set explicit styles in your tmux config, e.g. for
-Ghostty's Kanagawa Bones theme:
+tmux 3.8 picks popup and menu colours from your terminal's theme. If it
+takes a dark terminal for a light one, the agent menu can come out too
+bright. Set explicit styles, e.g. for Ghostty's Kanagawa Bones theme:
 
 ```tmux
 set -g popup-style 'fg=default,bg=default'
@@ -322,26 +301,15 @@ set -g menu-selected-style 'fg=#ddd8bb,bg=#49473e'
 
 The end-to-end tests start a private tmux server, attach a real client on a
 pty and drive it with key presses, using stand-in commands instead of real
-agents. They need tmux 3.8 and pyte:
+agents. They need tmux 3.8, shellcheck and pyte:
 
 ```sh
 python3 -m pip install pyte
-# Install shellcheck and tmux through your package manager.
 tests/check
 ```
 
-The check command runs shell lint, compiles the Python scripts, and runs the
+`tests/check` runs shellcheck, compiles the Python scripts and runs the
 end-to-end tests. Set `PYTHON=/path/to/python` to use a virtual environment.
-
-### Reviewing and installing changes
-
-Develop and test in a separate checkout or worktree. TPM's installed copy
-(usually `~/.config/tmux/plugins/tmux-agent-popup`) is a different repository;
-changes in a development checkout do not update it automatically. Record the
-installed revision before updating, adopt only the reviewed revision, then
-reload the tmux config. Loading this version over an earlier one puts back
-the keys the earlier one wrapped for its popups. To roll back, restore the
-recorded revision in the installed checkout and reload again.
 
 ## License
 
