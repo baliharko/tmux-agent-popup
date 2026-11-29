@@ -375,7 +375,7 @@ check 'prefix a shows the agent used last' shown claude
 press '\x02a'
 check 'prefix a on a shown agent hides it' nothing_shown
 check 'the agent keeps running' has_session claude
-check '... back in its session' [ "$(t display-message -p -t "=$(session_for claude):" '#{pane_current_command}')" = sleep ]
+check '... back in its session' [ "$(t display-message -p -t "$(agent_pane "$(session_for claude)")" '#{session_name}')" = "$(session_for claude)" ]
 t set-option -g @agent_popup_border_style fg=blue
 press '\x02a'
 check 'prefix a shows it again without the menu' shown claude
