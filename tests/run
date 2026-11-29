@@ -347,7 +347,6 @@ check 'its title has the chevrons' screen_has "$L Claude Code $R"
 check '... and a green frame' pane_frame_is green
 check 'the session is named after the directory' has_session 'claude-my_proj_x_nvim'
 check 'status bar is off in the session' opt_is claude status off
-check 'detach-on-destroy is forced on' opt_is claude detach-on-destroy on
 check 'remain-on-exit is forced off for the agent' pane_opt_is claude remain-on-exit off
 
 echo "terminal colours"
@@ -735,6 +734,60 @@ check '... and shows in the preview' screen_has 'claude-standin-screen'
 check '... with no script output in any pane' no_view_mode
 press 'q'
 check '... and q closes the picker' no_picker
+# The picker and an agent shown elsewhere: in another window, after a resize.
+agent_window() { t display-message -p -t "$(agent_pane "$(session_for claude)")" '#{window_index}'; }
+floating_in() { t list-panes -t "$1" -F '#{pane_floating_flag}' | grep -c 1; }
+client_is() { [ "$(t list-clients -F '#{client_width} #{client_height}' | head -n 1)" = "$1 $2" ]; }
+# These query when called, so check and wait_for ask again on each try.
+agent_in_window() { [ "$(agent_window)" = "$1" ]; }
+none_floating_in() { [ "$(floating_in "$1")" -eq 0 ]; }
+active_not_floating() { [ "$(t display-message -p -t "$1" '#{pane_floating_flag}')" = 0 ]; }
+agent_size_is() { [ "$(t display-message -p -t "$(agent_pane "$(session_for claude)")" '#{pane_width} #{pane_height}')" = "$1 $2" ]; }
+t new-window -d -t main:7 -c "$PROJ"
+goto select-window -t main:7
+press '\x02a'
+wait_for agent_in_window 7
+goto select-window -t main:0
+open_picker
+press '\r'
+check 'opening an agent shown in another window brings it here' agent_in_window 0
+check '... leaving nothing floating in the other window' none_floating_in main:7
+check '... and only its own placeholder' placeholders_left 1
+press '\x02u'
+wait_for picker_up
+press '\x02a'
+check 'prefix a closes a picker opened over an agent' no_picker
+check '... back to the pane under it' active_not_floating main:
+open_picker
+printf '#resize 40 120\n' >&3
+wait_for client_is 120 40
+press '\r'
+# The window is 120x39: 90% is a 108x35 frame, the agent its 106x33 inside.
+check 'an agent opened after a resize fits the window as it is now' agent_size_is 106 33
+press '\x02a'
+wait_for nothing_shown
+printf '#resize 30 100\n' >&3
+wait_for client_is 100 30
+goto select-window -t main:7
+press '\x02a'
+wait_for agent_in_window 7
+shown_pid="$(t display-message -p -t "$(agent_pane "$(session_for claude)")" '#{pane_pid}')"
+goto select-window -t main:0
+open_picker
+press '\x18'
+check 'ctrl-x stops an agent shown in another window' process_gone "$shown_pid"
+check '... and its session' no_session claude
+check '... leaving nothing floating there' none_floating_in main:7
+press 'q'
+wait_for no_picker
+t kill-window -t main:7
+# The rest of the picker's tests want an agent session again.
+press '\x02A'
+wait_for menu_up
+press '1'
+wait_for shown claude
+press '\x02a'
+wait_for nothing_shown
 # An agent that ignores the hang-up tmux sends when its session is killed,
 # as one in the middle of a turn may. It writes its pid, which exec keeps.
 # shellcheck disable=SC2016 # expanded by the stand-in

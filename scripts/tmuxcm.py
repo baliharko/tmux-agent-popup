@@ -1,4 +1,4 @@
-"""Minimal tmux control-mode client (Phase 2 prototype, Python 3.9 stdlib).
+"""A small tmux control-mode client, for the picker (Python 3.9 stdlib).
 
 One `tmux -C attach` process per connection, read as bytes on a reader
 thread. Command responses are matched to requests in order; a block ends only

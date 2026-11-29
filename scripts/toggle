@@ -11,7 +11,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 client="$1" pane="$2"
 
-float_query "$pane"
+float_query "$pane" || exit 0
 float_hide_shown && exit 0
 if [ "$IN_AGENT" = 1 ]; then
   # The terminal is in an agent's own session: attached to it (tmux attach

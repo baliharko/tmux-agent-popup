@@ -4,11 +4,13 @@
 # it. Run by the pane-exited and window-closed hooks (agent-popup.tmux), only
 # while some placeholder exists.
 set -u
-panes=" $(tmux list-panes -a -F '#{pane_id}' | tr '\n' ' ') "
-tmux list-panes -a -F '#{pane_id} #{@agent_popup_placeholder_for}' |
-  while read -r pane agent; do
-    [ -n "$agent" ] || continue
-    case "$panes" in *" $agent "*) ;; *) tmux kill-pane -t "$pane" ;; esac
-  done
+# One snapshot of both, so an agent started between two of them can't make
+# its placeholder look orphaned.
+snapshot="$(tmux list-panes -a -F '#{pane_id} #{@agent_popup_placeholder_for}')"
+panes=" $(printf '%s\n' "$snapshot" | cut -d' ' -f1 | tr '\n' ' ') "
+printf '%s\n' "$snapshot" | while read -r pane agent; do
+  [ -n "$agent" ] || continue
+  case "$panes" in *" $agent "*) ;; *) tmux kill-pane -t "$pane" ;; esac
+done
 # run-shell shows a failure in the active pane, which then takes no keys.
 exit 0

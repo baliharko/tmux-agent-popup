@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Open an agent for the directory of a pane, in a popup attached to that
-# agent's own tmux session: the one used last, if the agent runs there in
-# more than one. Creates the session the first time.
+# Show an agent for the directory of a pane, floating over the pane's window
+# (floating.sh): its session used last, if the agent runs there in more than
+# one. Creates the session the first time.
 #
 #   open-agent [--new] <agent> <client> <pane> [<model>]
 #
@@ -34,7 +34,7 @@ agent="$1" client="$2" pane="$3" model="${4:-}"
 dir="$(tmux display-message -p -t "$pane" '#{pane_current_path}')"
 [ -n "$dir" ] || exit 0
 
-float_query "$pane"
+float_query "$pane" || exit 0
 session='' number=''
 if [ -z "$new" ]; then
   float_recent "$dir" "$agent"
@@ -62,8 +62,7 @@ label="$(agent_label "$agent" "$model" "$number")"
 settings=(\; set-option -t "$target" @agent_popup_agent "$agent"
   \; set-option -t "$target" @agent_popup_path "$dir"
   \; set-option -t "$target" @agent_popup_label "$label"
-  \; set-option -t "$target" status "$(get_option @agent_popup_status off)"
-  \; set-option -t "$target" detach-on-destroy on)
+  \; set-option -t "$target" status "$(get_option @agent_popup_status off)")
 if ! tmux has-session -t "=$session" 2>/dev/null; then
   [ -z "$number" ] || settings+=(\; set-option -t "$target" @agent_popup_number "$number")
   case "$agent" in
@@ -100,5 +99,5 @@ fi
 
 # Set on every open, so config changes reach sessions that already exist.
 tmux "${settings[@]:1}" 2>/dev/null || exit 0
-float_query "$pane"
+float_query "$pane" || exit 0
 float_show "$session" "$pane" || :

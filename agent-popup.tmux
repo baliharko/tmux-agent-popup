@@ -45,9 +45,7 @@ bind_script prefix "$(get_option @agent_popup_menu_key A)" choose-agent
 tmux_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\"'\"'/g")"; }
 picker_key="$(get_option @agent_popup_picker_key u)"
 if command -v python3 >/dev/null 2>&1; then
-  w="$(get_option @agent_popup_width 90%)" h="$(get_option @agent_popup_height 90%)"
-  case "$w" in *%) ;; *) w=90% ;; esac # agents.py fits the rest
-  case "$h" in *%) ;; *) h=90% ;; esac
+  picker_geometry
   snippet="$(mktemp)"
   cat >"$snippet" <<TMUX
 bind-key -T prefix $(tmux_quote "$picker_key") if-shell -F '#{@agent_popup_list}' {
@@ -56,7 +54,7 @@ bind-key -T prefix $(tmux_quote "$picker_key") if-shell -F '#{@agent_popup_list}
   if-shell -F '#{S:#{?@agent_popup_agent,1,}}' {
     set-option -wF @agent_popup_picker_client '#{client_name}'
     set-option -wF @agent_popup_picker_pane '#{pane_id}'
-    new-pane -x ${w} -y ${h} -X $(((100 - ${w%\%}) / 2))% -Y $(((100 - ${h%\%}) / 2))% python3 $(tmux_quote "$DIR/scripts/agents.py")
+    new-pane ${PICKER_GEOMETRY[*]} python3 $(tmux_quote "$DIR/scripts/agents.py")
   } {
     run-shell -b '#{q:@agent_popup_dir}/scripts/choose-session #{q:client_name} #{q:pane_id}'
   }
@@ -75,9 +73,9 @@ if [ -n "$root_key" ]; then
   bind_script root "$root_key" toggle
 fi
 
-# Popups opened again at the new size when a terminal is resized
-# (scripts/resize-popup). Not for a client in an agent session, as each
-# popup's own is when it opens: that would start a process for nothing.
+# The agent menu, a popup, opened again at the new size when a terminal is
+# resized (scripts/resize-popup). Not for a client in an agent's own
+# session, which shows no menu: that would start a process for nothing.
 # Hooks are arrays, and yours stay: this one goes where an earlier load put
 # it, or else at the end.
 hook="if-shell -F '#{@agent_popup_agent}' '' {
@@ -154,6 +152,8 @@ tmux list-sessions -f '#{@agent_popup_agent}' -F '#{session_id}' 2>/dev/null |
 # hook before a kill). Guarded, they first send the window's agents home,
 # then do what they normally do. A kill typed at the command prompt or run
 # by a script isn't guarded.
+# The key lists are split into words, but not matched against file names.
+set -f
 for key in $(get_option @agent_popup_guard_keys '&'); do
   line="$(printf '%s\n' "$bindings" |
     awk -v k="$key" '{ i = 2; if ($i == "-r") i++ } $i == "-T" && $(i + 2) == k')"
@@ -188,4 +188,5 @@ for key in $(get_option @agent_popup_dismiss_keys 'd'); do
     "run-shell -b \"#{q:@agent_popup_dir}/scripts/toggle #{q:client_name} #{q:pane_id}\"" \
     "switch-client -T agent-popup-keys ; send-keys -K '$key'"
 done
+set +f
 rm -f "$copied"

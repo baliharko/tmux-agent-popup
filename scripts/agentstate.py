@@ -62,13 +62,13 @@ class Runner:
 
     def __call__(self, commands):
         marker = "agent-popup-%d-%d" % (os.getpid(), time.monotonic_ns())
-        args = []
+        # One tmux call: the commands as lines of a file tmux reads itself,
+        # each followed by a line that prints the marker.
+        lines = []
         for c in commands:
-            args += [c, ";", f"display-message -p {marker}", ";"]
-        # One tmux call; each command is parsed by tmux itself.
+            lines += [c, f"display-message -p {marker}"]
         out = subprocess.run(["tmux", *self.tmux_args, "source-file", "-"],
-                             input="\n".join(a for a in args if a != ";").encode(),
-                             capture_output=True).stdout
+                             input="\n".join(lines).encode(), capture_output=True).stdout
         results, current = [], []
         for line in out.split(b"\n"):
             if line == marker.encode():

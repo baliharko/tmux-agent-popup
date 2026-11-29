@@ -135,18 +135,29 @@ leave_agent_session() {
   tmux display-message -c "$1" 'agent-popup: already in an agent session'
 }
 
-# agent_sessions
-# One line per agent session, fields separated by ":": agent, session, when
-# it was last attached (epoch seconds, 0 if never), how many clients are
-# attached, the agent's tty, whether it rang the bell since it was last
-# looked at (1 or 0), its number (free_session; nothing for the first), and
-# its directory. Agent and session names can't contain ":"; the directory
-# can, so it comes last. Other sessions give lines with no agent, which this
-# leaves out.
-AGENT_SESSIONS_FORMAT='#{@agent_popup_agent}:#{session_name}:#{?session_last_attached,#{session_last_attached},0}:#{session_attached}:#{pane_tty}:#{window_bell_flag}:#{@agent_popup_number}:#{@agent_popup_path}'
-agent_sessions() {
-  tmux list-sessions -F "$AGENT_SESSIONS_FORMAT" | awk -F: '$1 != ""'
+# picker_geometry
+# Sets PICKER_GEOMETRY to new-pane's size and place for the picker, where a
+# shown agent goes: @agent_popup_width x @agent_popup_height, centred, as
+# percentages. The picker (agents.py) fits an absolute size itself.
+picker_geometry() {
+  local w h
+  w="$(get_option @agent_popup_width 90%)" h="$(get_option @agent_popup_height 90%)"
+  case "$w" in *%) ;; *) w=90% ;; esac
+  case "$h" in *%) ;; *) h=90% ;; esac
+  # shellcheck disable=SC2034 # for the scripts that source this
+  PICKER_GEOMETRY=(-x "$w" -y "$h" -X "$(((100 - ${w%\%}) / 2))%" -Y "$(((100 - ${h%\%}) / 2))%")
 }
+
+# AGENT_SESSIONS_FORMAT
+# For list-sessions, as the agent menu reads it: a line per session, fields
+# separated by ":": agent, session, when it was last shown (the counter
+# @agent_popup_used, 0 if never), how many clients are attached, the
+# agent's tty, whether it rang the bell since it was last looked at (1 or
+# 0), its number (free_session; nothing for the first), and its directory.
+# Agent and session names can't contain ":"; the directory can, so it comes
+# last. Other sessions give lines with no agent.
+# shellcheck disable=SC2034 # for the scripts that source this
+AGENT_SESSIONS_FORMAT='#{@agent_popup_agent}:#{session_name}:#{?@agent_popup_used,#{@agent_popup_used},0}:#{session_attached}:#{pane_tty}:#{window_bell_flag}:#{@agent_popup_number}:#{@agent_popup_path}'
 
 # titled <text>
 # A popup or menu title: <text> between Powerline thin chevrons (U+E0B3 and
@@ -154,13 +165,6 @@ agent_sessions() {
 # so # is doubled.
 titled() {
   printf '\356\202\263 %s \356\202\261' "${1//\#/##}"
-}
-
-# border_style
-# The style of popup and menu frames, titles included. Green by default;
-# "default" follows tmux's popup-border-style and menu-border-style.
-border_style() {
-  get_option @agent_popup_border_style fg=green
 }
 
 # A popup keeps the size it opened with: tmux shrinks one to fit a smaller
@@ -203,27 +207,6 @@ reopen_popup() {
   [ -f "$RESIZED" ] || return 1
   rm -f "$RESIZED"
   [ "$(tmux display-message -p "#{@agent_popup_shown_$1}")" = "$$ resize" ]
-}
-
-# show_popup <client> <title> <display-popup args...>
-# A popup in the configured size and border. Blocks until it closes, and
-# opens it again when the terminal is resized.
-show_popup() {
-  local client="$1" title="$2" status SIZE SHOWN
-  shift 2
-  while :; do
-    client_size "$client"
-    shown_popup "$client" "$SIZE"
-    status=0
-    tmux "${SHOWN[@]}" display-popup -c "$client" \
-      -w "$(get_option @agent_popup_width 90%)" \
-      -h "$(get_option @agent_popup_height 90%)" \
-      -b "$(get_option @agent_popup_border rounded)" \
-      -S "$(border_style)" \
-      -T "$(titled "$title")" \
-      "$@" || status=$?
-    reopen_popup "$client" || return "$status"
-  done
 }
 
 # colour_sgr <30|40> <colour>
@@ -326,8 +309,8 @@ text_width() {
 }
 
 # show_menu <client> <title> <start> [<key> <label>]...
-# A menu in a popup in the middle of the screen, framed like the agents'
-# popups and laid out like tmux's menus, run by the menu script next to this
+# A menu in a popup in the middle of the screen, in the agents' frame colour
+# and laid out like tmux's menus, run by the menu script next to this
 # file (see there for its keys). A label can have colours (ANSI codes), and
 # <key> picks it; an item with the key - and no label is a separator. The
 # highlight starts on item <start>, from 0. The colours follow tmux's
@@ -420,8 +403,8 @@ show_menu() {
 # The first session of an agent in a directory:
 # agent-<agent>-<basename>-<crc of path>, where <agent> can be one on a
 # local model, e.g. "copilot+local". The basename is only there for humans.
-# tmux reads . and : in a target as window/pane separators, so anything
-# outside [A-Za-z0-9_-] becomes _.
+# tmux reads . and : in a target as window/pane separators, so anything in
+# the directory's name outside [A-Za-z0-9_-] becomes _.
 session_name() {
   local base crc
   base="$(printf '%s' "${2##*/}" | LC_ALL=C tr -c 'A-Za-z0-9_-' '_' | cut -c1-24)"

@@ -39,7 +39,7 @@ from tmuxcm import Control, Disconnected, quote  # noqa: E402
 
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 FAST, SLOW = 1 / 60, 0.2  # preview reads while the agent changes / is still
-TITLE = " {} "
+TITLE = "\ue0b3 {} \ue0b1"  # Powerline thin chevrons
 
 
 def interactive():
@@ -76,7 +76,7 @@ class Picker:
         fd = sys.stdin.fileno()
         self.saved_tty = termios.tcgetattr(fd)
         tty.setraw(fd, termios.TCSANOW)
-        sock, _, session = os.environ["TMUX"].split(",")
+        sock, _, session = os.environ["TMUX"].rsplit(",", 2)
         env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
         # Attached to the session the picker's window is in ($TMUX names it).
         self.c = Control(["-S", sock], "$" + session, env=env)
@@ -112,11 +112,11 @@ class Picker:
 
     # -- where -----------------------------------------------------------------
 
-    def setup(self):
-        """Where the picker was opened, and its place: where a shown agent
-        would be. An agent shown in the window goes home first."""
-        me = self.me
-        r = self.c.run(f"display-message -p -t {me} " + quote("\t".join((
+    def measure(self):
+        """The window and the agents' place in it, from the options: sets
+        self.window, self.geometry (w, h, x, y), self.lines and self.style.
+        Returns the client and pane prefix u noted."""
+        r = self.c.run(f"display-message -p -t {self.me} " + quote("\t".join((
             "#{window_id}", "#{window_width}", "#{window_height}",
             "#{@agent_popup_picker_client}", "#{@agent_popup_picker_pane}",
             # display-message runs strftime too: %% for a literal %.
@@ -124,52 +124,77 @@ class Picker:
             "#{?@agent_popup_height,#{@agent_popup_height},90%%}",
             "#{?@agent_popup_border,#{@agent_popup_border},rounded}",
             "#{?@agent_popup_border_style,#{@agent_popup_border_style},fg=green}"))))
-        (self.window, ww, wh, self.client, self.origin, opt_w, opt_h, lines,
+        (self.window, ww, wh, client, origin, opt_w, opt_h, lines,
          style) = r.text.split("\t")
         ww, wh = int(ww), int(wh)
 
-        def size(opt, whole):
+        def size(opt, whole, least):
             n = whole * int(opt[:-1]) // 100 if opt.endswith("%") else int(opt)
-            return max(min(n, whole), 5)
-        w, h = size(opt_w, ww), size(opt_h, wh)
-        x, y = (ww - w) // 2, (wh - h) // 2
-        self.geometry = (w, h, x, y)
+            return max(min(n, whole), least)
+        w, h = size(opt_w, ww, 10), size(opt_h, wh, 5)  # as floating.sh's float_size
+        self.geometry = (w, h, (ww - w) // 2, (wh - h) // 2)
         self.lines = "single" if lines == "rounded" else lines  # pane frames aren't rounded
         self.style = style
-        # An agent shown here goes home; the picker takes its place.
+        return client, origin
+
+    def frame_cmds(self, pane, title):
+        """A floating pane's frame and title, as the pane's own options:
+        nothing of the window's own is changed."""
+        return [f"set-option -p -t {pane} pane-border-lines {quote(self.lines)}",
+                f"set-option -p -t {pane} pane-border-style {quote(self.style)}",
+                f"set-option -p -t {pane} pane-active-border-style {quote(self.style)}",
+                f"set-option -p -t {pane} pane-border-status top-floating",
+                f"set-option -p -t {pane} @agent_popup_title {quote(TITLE.format(title))}",
+                f"set-option -p -t {pane} pane-border-format "
+                + quote("#{?@agent_popup_title,#{@agent_popup_title},#{pane_title}}")]
+
+    def send_home_cmds(self, pane):
+        """Commands that put a shown agent back in its session, at its present
+        size, and close its placeholder (floating.sh's float_hide), or none
+        if it isn't shown. Returns (commands, the pane it returns to)."""
+        r = self.c.run(f"display-message -p -t {pane} "
+                       "'#{@agent_popup_home}\t#{@agent_popup_return}\t#{pane_width}\t#{pane_height}'")
+        home, back, pw, ph = (r.text.split("\t") + ["", "", "", ""])[:4]
+        if r.error or not home:
+            return [], ""
+        target = quote("=" + home + ":")
+        unset = [f"set-option -pu -t {pane} @agent_popup_home",
+                 f"set-option -pu -t {pane} @agent_popup_return",
+                 f"set-option -pu -t {pane} @agent_popup_title"]
+        r = self.c.run(f"display-message -p -t {target} '#{{pane_id}}'")
+        placeholder = r.text.strip()
+        if r.error or not placeholder.startswith("%"):
+            # Its session is gone: it stays where it is, an ordinary pane.
+            return unset, back
+        return [f"resize-window -t {target} -x {pw} -y {ph}",
+                f"swap-pane -d -s {pane} -t {placeholder}",
+                f"kill-pane -t {placeholder}"] + unset, back
+
+    def setup(self):
+        """Where the picker was opened, and its place: where a shown agent
+        would be. An agent shown in the window goes home first."""
+        me = self.me
+        self.client, self.origin = self.measure()
+        w, h, x, y = self.geometry
+        # An agent shown here goes home; the picker takes its place, and
+        # closing it goes back to the pane under the agent.
         self.shown_before = ""
-        r = self.c.run(f"list-panes -t {self.window} -F "
-                       "'#{pane_id}\t#{@agent_popup_home}\t#{@agent_popup_return}\t"
-                       "#{pane_width}\t#{pane_height}'")
+        r = self.c.run(f"list-panes -t {self.window} -f '#{{@agent_popup_home}}' -F '#{{pane_id}}'")
         cmds = []
-        for line in r.text.splitlines():
-            pane, home, back, pw, ph = line.split("\t")
-            if not home:
-                continue
+        for pane in r.text.split():
+            more, back = self.send_home_cmds(pane)
+            cmds += more
             self.shown_before = pane
             if back.startswith("%"):
                 self.origin = back
-            target = quote("=" + home + ":")
-            ph_pane = self.c.run(f"display-message -p -t {target} '#{{pane_id}}'").text.strip()
-            cmds += [f"resize-window -t {target} -x {pw} -y {ph}",
-                     f"swap-pane -d -s {pane} -t {ph_pane}",
-                     f"kill-pane -t {ph_pane}",
-                     f"set-option -pu -t {pane} @agent_popup_home",
-                     f"set-option -pu -t {pane} @agent_popup_return",
-                     f"set-option -pu -t {pane} @agent_popup_title"]
-        title = quote(TITLE.format("Agents"))
         cmds += [f"resize-pane -t {me} -x {w} -y {h}",
                  f"move-pane -t {me} -X {x} -Y {y}",
                  f"move-pane -t {me} -z 0",
                  f"set-option -p -t {me} remain-on-exit off",
                  f"set-option -p -t {me} @agent_popup_list on",
-                 f"set-option -p -t {me} @agent_popup_title {title}",
-                 f"set-option -p -t {me} pane-border-lines {quote(self.lines)}",
-                 f"set-option -p -t {me} pane-border-style {quote(style)}",
-                 f"set-option -p -t {me} pane-active-border-style {quote(style)}",
-                 f"set-option -w -t {self.window} pane-border-status top-floating",
-                 f"set-option -w -t {self.window} pane-border-format "
-                 + quote("#{?@agent_popup_title,#{@agent_popup_title},#{pane_title}}"),
+                 # What prefix a and prefix u go back to (floating.sh).
+                 f"set-option -w -t {self.window} @agent_popup_picker_pane {self.origin}",
+                 *self.frame_cmds(me, "Agents"),
                  f"select-pane -t {me}"]
         self.c.send(*cmds)[-1].wait()
 
@@ -198,8 +223,13 @@ class Picker:
                 agents, opts = st.discover(self.run_cmds, scan=True)
                 hand = [a for a in agents if a.kind == "pane"]
                 claude = st.cached_claude_states(self.run_cmds, opts, agents)
-            except Exception:
+            except Disconnected:
                 return
+            except Exception:
+                # A slow answer, say: the next round tries again.
+                log_error()
+                time.sleep(3)
+                continue
             with self.lock:
                 changed = ([a.key for a in hand] != [a.key for a in self.hand]
                            or claude != self.claude)
@@ -288,7 +318,7 @@ class Picker:
             dot = {"working": "\033[33m●\033[39m working",
                    "waiting": "\033[1;31m●\033[22;39m \033[1mwaiting\033[22m"}.get(
                        a.state, "\033[32m●\033[39m idle   ")
-            place = a.path.replace(home, "~", 1) if a.path.startswith(home) else a.path
+            place = ("~" + a.path[len(home):]) if a.path == home or a.path.startswith(home + "/") else a.path
             line = (f"{'▌' if a is current else ' '}{dot}  {a.label.ljust(width)} "
                     f"\033[1m{os.path.basename(a.path)[:20]:20}\033[22m "
                     f"{(a.note + '  ') if a.note else ''}\033[2m{place}\033[22m")
@@ -344,9 +374,14 @@ class Picker:
             self.c.send(f"select-pane -t {self.origin}",
                         f"switch-client -c {quote(self.client)} -t {a.pane}")[-1].wait()
             return
+        # Shown in another window: home first, as floating.sh does. And the
+        # window as it is now: it may have been resized since the picker opened.
+        home_cmds, _ = self.send_home_cmds(a.pane)
+        if home_cmds:
+            self.c.send(*home_cmds)[-1].wait()
+        self.measure()
         w, h, x, y = self.geometry
         target = quote("=" + a.name + ":")
-        title = quote(TITLE.format(a.label))
         # A placeholder where the picker is, then the agent swapped into it,
         # as floating.sh shows one; the picker's pane closes after.
         placeholder = self.c.run(
@@ -359,10 +394,7 @@ class Picker:
                     f"set-option -p -t {a.pane} @agent_popup_home {quote(a.name)}",
                     f"set-option -p -t {a.pane} remain-on-exit off",
                     f"set-option -p -t {a.pane} @agent_popup_return {self.origin}",
-                    f"set-option -p -t {a.pane} @agent_popup_title {title}",
-                    f"set-option -p -t {a.pane} pane-border-lines {quote(self.lines)}",
-                    f"set-option -p -t {a.pane} pane-border-style {quote(self.style)}",
-                    f"set-option -p -t {a.pane} pane-active-border-style {quote(self.style)}",
+                    *self.frame_cmds(a.pane, a.label),
                     "set-option -gF @agent_popup_seq "
                     "'#{e|+:#{?@agent_popup_seq,#{@agent_popup_seq},0},1}'",
                     f"set-option -F -t {target} @agent_popup_used '#{{@agent_popup_seq}}'",
@@ -384,6 +416,11 @@ class Picker:
                 self.hand = [h for h in self.hand if h.key != a.key]
             self.load()
             return
+        # Shown somewhere, its session holds only its placeholder: home
+        # first, so it goes with the session.
+        home_cmds, _ = self.send_home_cmds(a.pane)
+        if home_cmds:
+            self.c.send(*home_cmds)[-1].wait()
         r = self.c.run(f"list-panes -s -t {quote('=' + a.name)} -F '#{{pane_pid}}'")
         self.c.run(f"kill-session -t {quote('=' + a.name)}")
         for pid in r.text.split():

@@ -279,6 +279,10 @@ The same `_cmd` and `_label` options override the built-in agents.
   their usual config or environment.
 - A shown agent and the picker fit the window again when it's resized; a
   hidden agent keeps the size it was shown at.
+- While the picker is open, it holds one connection to tmux (a control-mode
+  client, read-only) attached to your session: `list-clients` shows it,
+  and your `client-attached` and `client-detached` hooks run as it opens
+  and closes.
 - `destroy-unattached on` destroys agent sessions as soon as they are
   created, so the plugin can't work with it.
 

@@ -12,7 +12,7 @@
 # as new: another session of it, next to the ones running (for an agent on
 # a local model, once you've picked the model).
 #
-# Inside an agent popup it dismisses the popup instead, like the toggle key.
+# In an agent's own session it says so instead (prefix a leads out of one).
 #
 #   choose-agent <client> <pane>                  the agent menu
 #   choose-agent <client> <pane> picker           ... where h goes back to the
@@ -56,7 +56,7 @@ running=' ' sessions=()
     keep_option "$name" "$value"
   done
   # The agents running in this directory, e.g. " claude copilot+local ",
-  # and their sessions, as agent_sessions gives them.
+  # and their sessions, as AGENT_SESSIONS_FORMAT gives them.
   while IFS= read -r line; do
     path="$line"
     for _ in 1 2 3 4 5 6 7; do path="${path#*:}"; done
