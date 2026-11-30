@@ -148,8 +148,10 @@ printf '%s\n' "$bindings" | grep 'scripts/passthrough' |
 tmux show-hooks -g client-detached 2>/dev/null |
   sed -n 's/^client-detached\[\([0-9]*\)\] .*scripts\/cleanup-client.*/\1/p' |
   while read -r index; do tmux set-hook -gu "client-detached[$index]"; done
+# Apply the detached-session setting to existing agent homes on reload too.
 tmux list-sessions -f '#{@agent_popup_agent}' -F '#{session_id}' 2>/dev/null |
   while read -r session; do
+    tmux set-option -t "$session" destroy-unattached off
     tmux show-hooks -t "$session" client-detached 2>/dev/null |
       sed -n 's/^client-detached\[\([0-9]*\)\] .*scripts\/cleanup-client.*/\1/p' |
       while read -r index; do tmux set-hook -u -t "$session" "client-detached[$index]"; done

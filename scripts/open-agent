@@ -57,11 +57,14 @@ fi
 # A new session notes its agent, directory and label, its number after the
 # first, and an agent on a local model its model, for titles and the menus;
 # the model becomes the first one offered next time.
+# An agent's home must survive without an attached client, including
+# while it holds only the placeholder for a shown agent.
 target="=$session:"
 label="$(agent_label "$agent" "$model" "$number")"
 settings=(\; set-option -t "$target" @agent_popup_agent "$agent"
   \; set-option -t "$target" @agent_popup_path "$dir"
   \; set-option -t "$target" @agent_popup_label "$label"
+  \; set-option -t "$target" destroy-unattached off
   \; set-option -t "$target" status "$(get_option @agent_popup_status off)")
 if ! tmux has-session -t "=$session" 2>/dev/null; then
   [ -z "$number" ] || settings+=(\; set-option -t "$target" @agent_popup_number "$number")

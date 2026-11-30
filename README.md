@@ -39,6 +39,7 @@ set -g @agent_popup_agents 'claude codex gemini'
 set -g @agent_popup_gemini_cmd 'gemini'
 ```
 
-Keep `destroy-unattached` off so hidden agent sessions stay alive.
+The plugin sets `destroy-unattached` off for its own sessions so agents
+keep running across detach and reattach.
 
 MIT. Inspired by [tmux-claude-hatch](https://github.com/craftzdog/tmux-claude-hatch).

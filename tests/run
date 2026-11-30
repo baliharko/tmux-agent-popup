@@ -1168,6 +1168,32 @@ check '... leaving the other alone' screen_lacks 'j/k: move'
 press2 'q'
 wait_for nothing_shown
 
+echo "reattaching"
+# Work sessions can opt out individually when the global policy destroys
+# detached sessions. The plugin's own sessions need the same protection.
+t set-option -t main destroy-unattached off
+t set-option -t second destroy-unattached off
+t set-option -g destroy-unattached on
+open_menu
+press '2'
+check 'Codex is shown before detaching' shown_in codex main
+original_pane="$(agent_pane "$(session_for codex)")"
+press '\x02a'
+wait_for nothing_shown
+t detach-client -s second \; detach-client -s main
+wait "$CPID" "$CPID2"
+CPID2=''
+"$PYTHON" "$ROOT/tests/pty_client.py" "$SOCK" "$TMP/ctl" &
+CPID=$!
+check 'the terminal reattaches to main' main_attached
+open_picker
+check 'prefix u lists the agent after reattaching' screen_has '● idle     Codex'
+press 'q'
+wait_for no_picker
+press '\x02a'
+check 'prefix a reopens the agent after reattaching' shown_in codex main
+check 'the same agent pane has focus' client_pane_is "$original_pane"
+
 echo
 if [ "$failures" -gt 0 ]; then
   echo "$failures failed"
