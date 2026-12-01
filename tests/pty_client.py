@@ -1,6 +1,6 @@
 """Attach a real tmux client on a pty and drive it from a FIFO.
 
-    pty_client.py <socket-name> <fifo>
+    pty_client.py <socket-name> <fifo> [attach arguments...]
 
 Each line written to the FIFO is either typed into the client (Python escapes,
 e.g. "\\x02a" for C-b a) or, when it starts with "#snap <file>", dumps the
@@ -60,7 +60,7 @@ def main():
         os.environ["TERM"] = "xterm-256color"
         os.environ["LANG"] = "en_US.UTF-8"
         # -u: CI runners may lack the locale, and the titles need UTF-8.
-        os.execvp("tmux", ["tmux", "-u", "-L", sock, "attach-session", "-t", "main"])
+        os.execvp("tmux", ["tmux", "-u", "-L", sock, "attach-session", *sys.argv[3:]])
 
     screen = Screen(COLS, ROWS)
     stream = pyte.ByteStream(screen)

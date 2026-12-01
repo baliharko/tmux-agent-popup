@@ -89,6 +89,19 @@ else
   tmux set-hook -ga client-resized "$hook"
 fi
 
+# An untargeted attach prefers an unattached session, which can be an
+# agent home even while its work session is open in another terminal.
+attach="if-shell -F '#{&&:#{@agent_popup_agent},#{!:#{client_control_mode}}}' {
+  run-shell \"#{q:@agent_popup_dir}/scripts/attach-work #{q:hook_client} #{q:session_id}\"
+}"
+index="$(tmux show-hooks -g client-attached |
+  sed -n 's/^client-attached\[\([0-9]*\)\] .*scripts\/attach-work.*/\1/p' | head -n 1)"
+if [ -n "$index" ]; then
+  tmux set-hook -g "client-attached[$index]" "$attach"
+else
+  tmux set-hook -ga client-attached "$attach"
+fi
+
 # A shown agent's placeholder (scripts/floating.sh) goes once the agent is
 # gone: it exited, or was killed with the window it was shown in. tmux runs
 # no hook before a kill, so this cleans up after one. The script runs only

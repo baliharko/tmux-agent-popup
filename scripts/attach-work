@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# A terminal attached directly to an agent home belongs in its work session.
+set -u
+client="$1" home="$2"
+read -r shown work < <(tmux display-message -p -t "$home:" \
+  '#{?@agent_popup_placeholder_for,#{@agent_popup_placeholder_for},-} #{@agent_popup_work_session}')
+if [ "$shown" != - ] && [ -n "$shown" ]; then
+  # The agent is floating. Its pane identifies the host even for homes
+  # created before we recorded the work session.
+  work="$(tmux display-message -p -t "$shown" '#{session_id}')"
+fi
+if [ -z "$work" ] || ! tmux has-session -t "$work" 2>/dev/null; then
+  work="$(tmux list-sessions -f '#{!:#{@agent_popup_agent}}' -F '#{session_activity} #{session_id}' |
+    sort -rn | head -n 1)"
+  work="${work#* }"
+fi
+[ -n "$work" ] || exit 0
+# The client might have switched sessions while the hook was starting.
+attached="$(tmux display-message -p -c "$client" '#{client_session}')"
+name="$(tmux display-message -p -t "$home:" '#{session_name}')"
+[ -n "$name" ] && [ "$attached" = "$name" ] || exit 0
+tmux switch-client -c "$client" -t "$work"

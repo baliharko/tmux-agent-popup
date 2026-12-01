@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 export PYTHON="${PYTHON:-python3}"
-shellcheck -x agent-popup.tmux scripts/choose-agent scripts/choose-session \
+shellcheck -x agent-popup.tmux scripts/attach-work scripts/choose-agent scripts/choose-session \
   scripts/float-reap scripts/float-resize scripts/floating.sh scripts/helpers.sh \
   scripts/menu scripts/open-agent scripts/resize-popup scripts/status scripts/toggle \
   tests/run tests/check

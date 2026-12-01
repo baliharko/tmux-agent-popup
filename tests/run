@@ -124,7 +124,7 @@ load_plugin() { TMUX="$SOCKET,$(t display-message -p '#{pid}'),0" "$PLUGIN/agent
 load_plugin
 
 mkfifo "$TMP/ctl"
-"$PYTHON" "$ROOT/tests/pty_client.py" "$SOCK" "$TMP/ctl" &
+"$PYTHON" "$ROOT/tests/pty_client.py" "$SOCK" "$TMP/ctl" -t main &
 CPID=$!
 # Hold the FIFO open read-write, so typing never blocks if the client dies.
 exec 3<>"$TMP/ctl"
@@ -1138,7 +1138,7 @@ echo "two terminals"
 # A second terminal, on a session of its own.
 t new-session -d -s second -c "$OTHER" # where the agent left runs
 mkfifo "$TMP/ctl2"
-"$PYTHON" "$ROOT/tests/pty_client.py" "$SOCK" "$TMP/ctl2" &
+"$PYTHON" "$ROOT/tests/pty_client.py" "$SOCK" "$TMP/ctl2" -t main &
 CPID2=$!
 exec 4<>"$TMP/ctl2"
 press2() { printf '%s\n' "$1" >&4; }
@@ -1183,7 +1183,7 @@ wait_for nothing_shown
 t detach-client -s second \; detach-client -s main
 wait "$CPID" "$CPID2"
 CPID2=''
-"$PYTHON" "$ROOT/tests/pty_client.py" "$SOCK" "$TMP/ctl" &
+"$PYTHON" "$ROOT/tests/pty_client.py" "$SOCK" "$TMP/ctl" -t main &
 CPID=$!
 check 'the terminal reattaches to main' main_attached
 open_picker
@@ -1193,6 +1193,32 @@ wait_for no_picker
 press '\x02a'
 check 'prefix a reopens the agent after reattaching' shown_in codex main
 check 'the same agent pane has focus' client_pane_is "$original_pane"
+
+# Leave main attached, as it would be in another Ghostty window. With only
+# Codex detached, bare attach must pick its home, currently a placeholder.
+t kill-session -t second
+for session in $(t list-sessions -f '#{@agent_popup_agent}' -F '#{session_name}'); do
+  [ "$session" = "$(session_for codex)" ] || t kill-session -t "=$session"
+done
+"$PYTHON" "$ROOT/tests/pty_client.py" "$SOCK" "$TMP/ctl2" &
+CPID2=$!
+both_in_main() { [ "$(t list-clients -f '#{==:#{client_session},main}' | wc -l)" -eq 2 ]; }
+check 'bare attach follows the shown agent back to main' both_in_main
+check 'the quick terminal sees the original agent' screen2_has "$L Codex $R"
+press2 '\x02a'
+check 'the quick terminal can hide it' nothing_shown
+t detach-client -t "$(t list-clients -F '#{client_pid} #{client_name}' |
+  awk -v p="$(pgrep -P "$CPID2" | head -n 1)" '$1 == p { print $2 }')"
+wait "$CPID2"
+"$PYTHON" "$ROOT/tests/pty_client.py" "$SOCK" "$TMP/ctl2" &
+CPID2=$!
+check 'bare attach returns to main with the agent hidden' both_in_main
+press2 '\x02u'
+check 'the quick terminal picker lists the hidden Codex' screen2_has '● idle     Codex'
+press2 'q'
+wait_for no_picker
+press2 '\x02a'
+check 'the quick terminal reopens the original pane' client_pane_is "$original_pane"
 
 echo
 if [ "$failures" -gt 0 ]; then

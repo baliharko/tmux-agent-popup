@@ -260,6 +260,7 @@ float_show() {
     set-option -p -F -t "$AGENT_PANE" @agent_popup_title \
     $'\356\202\263 #{?@agent_popup_label,#{@agent_popup_label},#{@agent_popup_agent}} \356\202\261' \; \
     set-option -gF @agent_popup_seq '#{e|+:#{?@agent_popup_seq,#{@agent_popup_seq},0},1}' \; \
+    set-option -t "=$session:" @agent_popup_work_session "$WSESSION" \; \
     set-option -F -t "=$session:" @agent_popup_used '#{@agent_popup_seq}' \; \
     set-option -p -t "$AGENT_PANE" pane-border-status top-floating \; \
     set-option -p -t "$AGENT_PANE" pane-border-format \
@@ -302,6 +303,7 @@ float_create() {
     set-option -p -t "$CREATED" @agent_popup_title \
     "$(printf '\356\202\263 %s \356\202\261' "$(tmux display-message -p -t "=$session:" '#{@agent_popup_label}')")" \; \
     set-option -gF @agent_popup_seq '#{e|+:#{?@agent_popup_seq,#{@agent_popup_seq},0},1}' \; \
+    set-option -t "=$session:" @agent_popup_work_session "$WSESSION" \; \
     set-option -F -t "=$session:" @agent_popup_used '#{@agent_popup_seq}' \; \
     set-option -p -t "$CREATED" pane-border-status top-floating \; \
     set-option -p -t "$CREATED" pane-border-format \
