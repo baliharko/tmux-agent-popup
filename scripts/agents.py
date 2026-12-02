@@ -12,8 +12,7 @@ shown in the window goes home when the picker opens.
 Which agents run, and their states, come from agentstate.py; the scan for
 agents started by hand and Claude Code's own status run on a thread.
 
-  agents.py      in the picker's pane, as prefix u (agent-popup.tmux) or
-                 choose-session start it
+  agents.py      in the picker pane started by choose-session
 
 prefix u notes where it was pressed in the window options
 @agent_popup_picker_client and @agent_popup_picker_pane: formats can't go

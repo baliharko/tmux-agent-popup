@@ -732,6 +732,11 @@ other_session="$(t list-sessions -F '#S' | grep '^agent-claude-other-')"
 press '\x02a'
 wait_for nothing_shown
 claude_says "$other_session" waiting
+window_named() { [ "$(t display-message -p -t main: '#{window_name}')" = "$1" ]; }
+t set-option -w -t main: automatic-rename on \; \
+  set-option -w -t main: automatic-rename-format 'pane #{pane_id}'
+origin_pane="$(t display-message -p -t main: '#{pane_id}')"
+check 'the window has its configured automatic name' window_named "pane $origin_pane"
 open_picker
 check 'prefix u opens the picker' picker_up
 check 'the picker title has the chevrons' screen_has "$L Agents $R"
@@ -751,6 +756,7 @@ check 'the picker is one box: nothing else floats' [ "$(t list-panes -a -F '#{pa
 check '... with the screen of the agent used last above the list' screen_has 'claude-standin-screen'
 printf 'other-line\n' >"$(t display-message -p -t "$(agent_pane "$other_session")" '#{pane_tty}')"
 check '... live: what it writes shows at once' screen_has 'other-line'
+check 'the picker keeps the window name' window_named "pane $origin_pane"
 press '/'
 press 'proj:x'
 wait_for rows_are 1
@@ -759,6 +765,8 @@ check 'enter shows the chosen agent' shown claude
 check '... with the keyboard' [ "$(t display-message -p -t main: '#{@agent_popup_home}')" = "$proj_session" ]
 check '... titled with its name' screen_has "$L Claude Code $R"
 check '... and closes the list' screen_lacks 'j/k: move'
+check 'selecting an agent resumes the custom naming format' window_named "pane $(agent_pane "$proj_session")"
+t set-option -wu -t main: automatic-rename-format
 press '\x02a'
 check 'prefix a hides an agent opened from the picker' nothing_shown
 open_picker
@@ -866,14 +874,19 @@ t new-window -d -t main:1 -c "$OTHER" \
   "bash -c 'echo \"Working (3s - esc to interrupt)\"; exec -a codex sleep 600'"
 loose_pane="$(t list-panes -t main:1 -F '#{pane_id}')"
 loose_pid="$(t list-panes -t main:1 -F '#{pane_pid}')"
+original_name="$(t display-message -p -t main:0 '#{window_name}')"
 open_picker
 check 'an agent started by hand in a pane is listed' screen_has 'pane main:1.0'
 check '... as working while it offers to interrupt' screen_has '● working  Codex'
 check '... its screen in the preview' screen_has 'Working (3s - esc to interrupt)'
 check '... its pane left where it is' [ "$(t display-message -p -t "$loose_pane" '#{pane_floating_flag} #{window_index}')" = '0 1' ]
+settle
+check 'the picker for agents started by hand keeps the window name' window_named "$original_name"
 press '\r'
 check 'enter switches the terminal to its pane' client_pane_is "$loose_pane"
 check '... and closes the picker' no_picker
+inherits_name_format() { [ -z "$(t show-options -w -t main:0 automatic-rename-format)" ]; }
+check 'closing the picker restores inheritance in its original window' inherits_name_format
 goto select-window -t main:0
 open_picker
 press '/'

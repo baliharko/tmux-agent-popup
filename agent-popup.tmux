@@ -34,34 +34,13 @@ bind_script() {
 
 bind_script prefix "$(get_option @agent_popup_key a)" toggle
 bind_script prefix "$(get_option @agent_popup_menu_key A)" choose-agent
-# The picker starts in its own pane straight from the key: no shell script
-# first, as it's the program a key press waits for. Formats can't go into
-# the pane's command, so the client and pane go in window options for it.
-# The pane starts where the picker (agents.py) keeps it. With no agent
-# session running, choose-session decides instead: agents started by hand
-# get the picker, otherwise the agent menu comes up; no picker shows first.
-# Pressed in the picker, it closes it, as prefix a does. Written as tmux
-# commands and sourced, for the braces; the install path is quoted for tmux.
-tmux_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\"'\"'/g")"; }
+# Pressed in the picker, the key closes it. Otherwise choose-session opens
+# it or, when there are no running agents, offers the agent menu.
 picker_key="$(get_option @agent_popup_picker_key u)"
 if command -v python3 >/dev/null 2>&1; then
-  picker_geometry
-  snippet="$(mktemp)"
-  cat >"$snippet" <<TMUX
-bind-key -T prefix $(tmux_quote "$picker_key") if-shell -F '#{@agent_popup_list}' {
-  run-shell -b '#{q:@agent_popup_dir}/scripts/toggle #{q:client_name} #{q:pane_id}'
-} {
-  if-shell -F '#{S:#{?@agent_popup_agent,1,}}' {
-    set-option -wF @agent_popup_picker_client '#{client_name}'
-    set-option -wF @agent_popup_picker_pane '#{pane_id}'
-    new-pane ${PICKER_GEOMETRY[*]} python3 $(tmux_quote "$DIR/scripts/agents.py")
-  } {
-    run-shell -b '#{q:@agent_popup_dir}/scripts/choose-session #{q:client_name} #{q:pane_id}'
-  }
-}
-TMUX
-  tmux source-file "$snippet"
-  rm -f "$snippet"
+  tmux bind-key -T prefix "$picker_key" if-shell -F '#{@agent_popup_list}' \
+    "run-shell -b \"#{q:@agent_popup_dir}/scripts/toggle #{q:client_name} #{q:pane_id}\"" \
+    "run-shell -b \"#{q:@agent_popup_dir}/scripts/choose-session #{q:client_name} #{q:pane_id} #{S:#{?@agent_popup_agent,1,}}\""
 else
   tmux bind-key -T prefix "$picker_key" display-message 'agent-popup: the picker needs python3'
 fi

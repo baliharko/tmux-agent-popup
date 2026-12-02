@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# What prefix u does when no agent session runs (agent-popup.tmux), and the
-# agent menu's way back to the picker (h): the picker (agents.py) if any
-# agent runs, started by hand included, otherwise the agent menu, to start
-# one.
+# Open the picker, or the agent menu if no agents are running. The binding
+# supplies the optional third argument when tmux already knows of an agent.
 #
-#   choose-session <client> <pane>
+#   choose-session <client> <pane> [known agents]
 set -u
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=helpers.sh
@@ -14,10 +12,33 @@ if ! command -v python3 >/dev/null 2>&1; then
   tmux display-message -c "$client" 'agent-popup: the picker needs python3'
   exit 0
 fi
-python3 "$DIR/agentstate.py" --any || exec "$DIR/choose-agent" "$client" "$pane"
+[ -n "${3:-}" ] || python3 "$DIR/agentstate.py" --any || exec "$DIR/choose-agent" "$client" "$pane"
 picker_geometry
-tmux set-option -w -t "$pane" @agent_popup_picker_client "$client" \; \
-  set-option -w -t "$pane" @agent_popup_picker_pane "$pane" \; \
-  new-pane -t "$pane" "${PICKER_GEOMETRY[@]}" python3 "$DIR/agents.py"
-# run-shell shows a failure in the active pane, which then takes no keys.
+window="$(tmux display-message -p -t "$pane" '#{window_id}')"
+[ -n "$window" ] || exit 0
+
+# Two clients can press the key in the same window before either sees the
+# picker. Let only the first one own its pane and the saved format.
+tmux set-option -wo -t "$window" @agent_popup_picker_open on 2>/dev/null || exit 0
+
+# Keep the current name while the picker owns focus. Save the window-local
+# format, including an explicit empty one. No output means it was inherited.
+# The sentinel preserves the difference and any trailing newlines.
+local_format="$(tmux show-options -wqv -t "$window" automatic-rename-format && echo .)"
+hold='#{window_name}'
+tmux set-option -w -t "$window" automatic-rename-format "$hold" \; \
+  set-option -w -t "$window" @agent_popup_picker_client "$client" \; \
+  set-option -w -t "$window" @agent_popup_picker_pane "$pane" \; \
+  new-pane -W -t "$pane" "${PICKER_GEOMETRY[@]}" python3 "$DIR/agents.py"
+
+# -W also returns when another binding or client kills the picker pane.
+# Respect a format the user changed while the picker was open.
+if [ "$(tmux show-options -wqv -t "$window" automatic-rename-format 2>/dev/null)" = "$hold" ]; then
+  if [ "$local_format" = . ]; then
+    tmux set-option -wu -t "$window" automatic-rename-format
+  else
+    tmux set-option -w -t "$window" automatic-rename-format "${local_format%$'\n.'}"
+  fi
+fi
+tmux set-option -wu -t "$window" @agent_popup_picker_open 2>/dev/null
 exit 0
