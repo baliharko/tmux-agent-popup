@@ -29,9 +29,15 @@ import subprocess
 import sys
 import time
 
-DEFAULT_AGENTS = "claude codex copilot opencode pi"
+# As KNOWN_AGENTS and agent_default in helpers.sh. Unlike the menu, not only
+# those installed: one that runs is recognised wherever it came from.
+DEFAULT_AGENTS = ("claude codex copilot opencode pi aider amp auggie crush "
+                  "cursor-agent droid gemini kimi kiro-cli qwen")
 LABELS = {"claude": "Claude Code", "codex": "Codex", "copilot": "Copilot",
-          "opencode": "OpenCode", "pi": "Pi"}
+          "opencode": "OpenCode", "pi": "Pi",
+          "aider": "Aider", "amp": "Amp", "auggie": "Auggie", "crush": "Crush",
+          "cursor-agent": "Cursor", "droid": "Droid", "gemini": "Gemini",
+          "kimi": "Kimi", "kiro-cli": "Kiro", "qwen": "Qwen Code"}
 SGR = re.compile(rb"\033\[[0-9;:]*m")
 INTERPRETERS = re.compile(r"^(node|bun|deno|python[0-9.]*)$")
 

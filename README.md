@@ -31,12 +31,15 @@ In the picker, use `/` to search and Enter to open. With Ollama installed, choos
 
 ## Configure
 
-The default agents are Claude Code, Codex, Copilot CLI, OpenCode, and Pi.
-Set the menu order and add or override commands in your tmux config.
+The agent menu lists the agents it finds on tmux's `PATH` each time it opens:
+Claude Code, Codex, Copilot CLI, OpenCode, Pi, Aider, Amp, Auggie, Crush,
+Cursor, Droid, Gemini, Kimi, Kiro, and Qwen Code.
+To choose the list and its order yourself, or to add an agent or override a
+command, use your tmux config. A list you set is shown as it is.
 
 ```tmux
-set -g @agent_popup_agents 'claude codex gemini'
-set -g @agent_popup_gemini_cmd 'gemini'
+set -g @agent_popup_agents 'claude codex my-agent'
+set -g @agent_popup_my-agent_cmd 'my-agent --flag'
 ```
 
 The plugin sets `destroy-unattached` off for its own sessions so agents

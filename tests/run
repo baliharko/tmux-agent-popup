@@ -496,10 +496,16 @@ t kill-session -t "=$second"
 
 echo "Pi built-in agent"
 t set-option -gu @agent_popup_agents
+# Which agents are installed mustn't depend on the machine.
+EXTRAS='aider amp auggie crush cursor-agent droid kimi kiro-cli qwen'
+for agent in $EXTRAS; do t set-option -g "@agent_popup_${agent}_cmd" no-such-agent-binary; done
+t set-option -g @agent_popup_opencode_cmd cat
+t set-option -g @agent_popup_gemini_cmd "$TMP/late-agent --flag"
 t set-option -g @agent_popup_pi_cmd cat
 press '\x02A'
 check 'Pi appears in the default menu' screen_has 'Pi'
-press '5'
+check '... without agents not installed' screen_lacks 'Copilot'
+press '4'
 check 'choosing Pi shows it' shown pi
 press '\x02a'
 check 'Pi keeps running while hidden' has_session pi
@@ -511,10 +517,10 @@ wait_for nothing_shown
 t set-option -g @agent_popup_pi_label 'Custom Pi'
 press '\x02A'
 check 'Pi respects a custom label' screen_has 'Custom Pi'
-press '6'
-wait_for screen_has 'Local model'
-check 'Pi is offered for local models' screen_has 'Custom Pi'
 press '5'
+wait_for screen_has "$L Local model $R"
+check 'Pi is offered for local models' screen_has 'Custom Pi'
+press '4'
 wait_for screen_has 'Custom Pi · model'
 press '1'
 check 'Pi starts on a local model' shown 'pi+local'
@@ -522,6 +528,22 @@ check 'Pi passes the selected model to Ollama' screen_has 'ollama-launch pi --mo
 press '\x02a'
 wait_for nothing_shown
 t kill-session -t "=$(session_for 'pi+local')"
+press '\x02A'
+wait_for menu_up
+check 'an agent not installed yet is not in the menu' screen_lacks 'Gemini'
+press '\x1b'
+wait_for screen_lacks "$L Agents $R"
+printf '#!/bin/sh\nexec sleep 600\n' >"$TMP/late-agent"
+chmod +x "$TMP/late-agent"
+press '\x02A'
+wait_for menu_up
+check 'once installed, it is in the menu without a reload' screen_has 'Gemini'
+press '5'
+check '... and starts' shown gemini
+press '\x02a'
+wait_for nothing_shown
+t kill-session -t "=$(session_for gemini)"
+for agent in $EXTRAS opencode gemini; do t set-option -gu "@agent_popup_${agent}_cmd"; done
 t set-option -gu @agent_popup_pi_label
 t set-option -gu @agent_popup_pi_cmd
 t set-option -gu @agent_popup_last_model

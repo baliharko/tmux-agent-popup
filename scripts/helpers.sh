@@ -44,6 +44,10 @@ load_options() {
   done < <(tmux "${cmds[@]}")
 }
 
+# The agents the plugin knows, in menu order: without @agent_popup_agents,
+# the menu lists those installed. Keep in step with agentstate.py.
+KNOWN_AGENTS='claude codex copilot opencode pi aider amp auggie crush cursor-agent droid gemini kimi kiro-cli qwen'
+
 # agent_default <agent> <field>
 # Sets DEFAULT to the built-in default. Any agent runs a command of the same
 # name unless configured otherwise, and is labelled with its name.
@@ -54,6 +58,16 @@ agent_default() {
   copilot:label) DEFAULT='Copilot' ;;
   opencode:label) DEFAULT='OpenCode' ;;
   pi:label) DEFAULT='Pi' ;;
+  aider:label) DEFAULT='Aider' ;;
+  amp:label) DEFAULT='Amp' ;;
+  auggie:label) DEFAULT='Auggie' ;;
+  crush:label) DEFAULT='Crush' ;;
+  cursor-agent:label) DEFAULT='Cursor' ;;
+  droid:label) DEFAULT='Droid' ;;
+  gemini:label) DEFAULT='Gemini' ;;
+  kimi:label) DEFAULT='Kimi' ;;
+  kiro-cli:label) DEFAULT='Kiro' ;;
+  qwen:label) DEFAULT='Qwen Code' ;;
   *:cmd | *:label) DEFAULT="$1" ;;
   *) DEFAULT='' ;;
   esac
@@ -79,16 +93,40 @@ agent_label() {
 }
 
 # configured_agents
-# The names in @agent_popup_agents, one per line, skipping any that can't be
-# used in option and session names.
+# The agents for the menu, one per line: the names in @agent_popup_agents,
+# skipping any that can't be used in option and session names, or without
+# it, the known agents installed now.
 configured_agents() {
-  local agent
-  for agent in $(get_option @agent_popup_agents 'claude codex copilot opencode pi'); do
+  local agent VALUE
+  option_value @agent_popup_agents
+  if [ -z "$VALUE" ]; then
+    for agent in $KNOWN_AGENTS; do
+      ! agent_installed "$agent" || printf '%s\n' "$agent"
+    done
+    return
+  fi
+  for agent in $VALUE; do
     case "$agent" in
     *[!A-Za-z0-9_-]*) continue ;;
     esac
     printf '%s\n' "$agent"
   done
+}
+
+# agent_installed <agent>
+# Whether its command can be run: a program on PATH (type -P, as command -v
+# also finds shell builtins and functions), or one that starts with
+# VAR=value, which is left to the shell, as open-agent does.
+agent_installed() {
+  local VALUE DEFAULT bin
+  option_value "@agent_popup_$1_cmd"
+  agent_default "$1" cmd
+  bin="${VALUE:-$DEFAULT}"
+  bin="${bin%% *}"
+  case "$bin" in
+  *=*) return 0 ;;
+  esac
+  type -P "$bin" >/dev/null
 }
 
 # local_agents

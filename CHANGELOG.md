@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Without `@agent_popup_agents`, the agent menu lists the agents installed
+  when it opens, and knows ten more: Aider, Amp, Auggie, Crush, Cursor,
+  Droid, Gemini, Kimi, Kiro and Qwen Code.
+
 ## 0.3.0
 
 Needs tmux 3.8 and Python 3 (standard library). fzf, jq and perl are no
