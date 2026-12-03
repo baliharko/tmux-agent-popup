@@ -279,9 +279,9 @@ float_show() {
 # for the session's options. Sets CREATED to the agent's pane, after
 # float_query <pane>.
 float_create() {
-  local session="$1" pane="$2" dir="$3" cmd="$4" lines
+  local session="$1" pane="$2" dir="$3" cmd="$4" lines result rc=0
   shift 4
-  CREATED=''
+  CREATED='' CREATED_HOME=''
   if [ -n "$SHOWN" ]; then
     float_fields "${SHOWN%%$'\n'*}" 6
     case "$FIELD5" in %*) pane="$FIELD5" ;; esac
@@ -291,11 +291,16 @@ float_create() {
   float_size
   lines="$BORDER"
   [ "$lines" != rounded ] || lines=single
-  CREATED="$(tmux new-session -d -s "$session" -c "$dir" -x $((FLOAT_W - 2)) -y $((FLOAT_H - 2)) \
+  result="$(tmux new-session -P -F '#{session_id}' -d -s "$session" -c "$dir" -x $((FLOAT_W - 2)) -y $((FLOAT_H - 2)) \
     'exec sleep 2147483647' \; \
     set-option -w -t "=$session:" window-size manual "$@" \; \
     new-pane -P -F '#{pane_id}' -t "$WINDOW" -c "$dir" -x "$FLOAT_W" -y "$FLOAT_H" \
-    -X "$FLOAT_X" -Y "$FLOAT_Y" -B "$lines" -S "$BSTYLE" -R "$BSTYLE" "$cmd")" || return 1
+    -X "$FLOAT_X" -Y "$FLOAT_Y" -B "$lines" -S "$BSTYLE" -R "$BSTYLE" "$cmd")" || rc=$?
+  # new-session prints its immutable ID even if a later command fails.
+  # shellcheck disable=SC2034 # open-agent cleans up this session by ID
+  CREATED_HOME="${result%%$'\n'*}"
+  [[ "$result" != *$'\n'* ]] || CREATED="${result#*$'\n'}"
+  [ "$rc" = 0 ] && [ -n "$CREATED" ] || return 1
   tmux set-option -p -t "=$session:" @agent_popup_placeholder_for "$CREATED" \; \
     set-option -p -t "$CREATED" @agent_popup_home "$session" \; \
     set-option -p -t "$CREATED" remain-on-exit off \; \
@@ -307,5 +312,5 @@ float_create() {
     set-option -F -t "=$session:" @agent_popup_used '#{@agent_popup_seq}' \; \
     set-option -p -t "$CREATED" pane-border-status top-floating \; \
     set-option -p -t "$CREATED" pane-border-format \
-    '#{?@agent_popup_title,#{@agent_popup_title},#{pane_title}}' 2>/dev/null || CREATED=''
+    '#{?@agent_popup_title,#{@agent_popup_title},#{pane_title}}' 2>/dev/null
 }

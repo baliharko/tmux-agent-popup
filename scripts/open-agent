@@ -35,7 +35,7 @@ dir="$(tmux display-message -p -t "$pane" '#{pane_current_path}')"
 [ -n "$dir" ] || exit 0
 
 float_query "$pane" || exit 0
-session='' number=''
+session='' number='' creating=''
 if [ -z "$new" ]; then
   float_recent "$dir" "$agent"
   session="$RECENT"
@@ -50,8 +50,7 @@ else
     [ -n "$model" ] || exec "$DIR/choose-agent" "$client" "$pane" models "${agent%+local}"
     ;;
   esac
-  free_session "$agent" "$dir"
-  session="$SESSION" number="$NUMBER"
+  creating=1
 fi
 
 # A new session notes its agent, directory and label, its number after the
@@ -59,34 +58,57 @@ fi
 # the model becomes the first one offered next time.
 # An agent's home must survive without an attached client, including
 # while it holds only the placeholder for a shown agent.
-target="=$session:"
-label="$(agent_label "$agent" "$model" "$number")"
-settings=(\; set-option -t "$target" @agent_popup_agent "$agent"
-  \; set-option -t "$target" @agent_popup_path "$dir"
-  \; set-option -t "$target" @agent_popup_label "$label"
-  \; set-option -t "$target" destroy-unattached off
-  \; set-option -t "$target" status "$(get_option @agent_popup_status off)")
-if ! tmux has-session -t "=$session" 2>/dev/null; then
-  [ -z "$number" ] || settings+=(\; set-option -t "$target" @agent_popup_number "$number")
-  case "$agent" in
-  *+local)
-    cmd="$(get_option @agent_popup_local_cmd 'ollama launch') ${agent%+local} --model $model"
-    settings+=(\; set-option -t "$target" @agent_popup_model "$model" \;
-      set-option -g @agent_popup_last_model "$model")
-    ;;
-  *) cmd="$(agent_option "$agent" cmd)" ;;
-  esac
-  bin="${cmd%% *}"
-  case "$bin" in
-  *=*) ;; # starts with VAR=value; leave it to the shell
-  *)
-    if ! command -v "$bin" >/dev/null 2>&1; then
-      tmux display-message -c "$client" "agent-popup: $bin not found"
+while :; do
+  if [ -n "$creating" ]; then
+    free_session "$agent" "$dir"
+    session="$SESSION" number="$NUMBER"
+  fi
+  target="=$session:"
+  label="$(agent_label "$agent" "$model" "$number")"
+  settings=(\; set-option -t "$target" @agent_popup_agent "$agent"
+    \; set-option -t "$target" @agent_popup_path "$dir"
+    \; set-option -t "$target" @agent_popup_label "$label"
+    \; set-option -t "$target" destroy-unattached off
+    \; set-option -t "$target" status "$(get_option @agent_popup_status off)")
+  if [ -n "$creating" ]; then
+    [ -z "$number" ] || settings+=(\; set-option -t "$target" @agent_popup_number "$number")
+    case "$agent" in
+    *+local)
+      cmd="$(get_option @agent_popup_local_cmd 'ollama launch') ${agent%+local} --model $model"
+      settings+=(\; set-option -t "$target" @agent_popup_model "$model" \;
+        set-option -g @agent_popup_last_model "$model")
+      ;;
+    *) cmd="$(agent_option "$agent" cmd)" ;;
+    esac
+    bin="${cmd%% *}"
+    case "$bin" in
+    *=*) ;; # starts with VAR=value; leave it to the shell
+    *)
+      if ! command -v "$bin" >/dev/null 2>&1; then
+        tmux display-message -c "$client" "agent-popup: $bin not found"
+        exit 0
+      fi
+      ;;
+    esac
+    if float_create "$session" "$pane" "$dir" "$cmd" "${settings[@]}"; then
+      break
+    fi
+    if [ -z "$CREATED_HOME" ] && tmux has-session -t "=$session" 2>/dev/null; then
+      continue  # Another launch claimed this name.
+    fi
+    [ -z "$CREATED" ] || tmux kill-pane -t "$CREATED" 2>/dev/null
+    [ -z "$CREATED_HOME" ] || tmux kill-session -t "$CREATED_HOME" 2>/dev/null
+    if [ -n "$CREATED" ]; then
+      tmux display-message -c "$client" "agent-popup: ${label//\#/##} exited straight away"
       exit 0
     fi
-    ;;
-  esac
-  float_create "$session" "$pane" "$dir" "$cmd" "${settings[@]}"
+    tmux display-message -c "$client" "agent-popup: could not start ${label//\#/##}"
+    exit 1
+  fi
+  break
+done
+
+if [ -n "$creating" ]; then
   # An agent that exits at once (a bad flag, say) takes its pane with it, or
   # under a global remain-on-exit, which the new pane has until the plugin
   # turns it off, leaves it dead. Either way nothing of it stays.
@@ -94,7 +116,7 @@ if ! tmux has-session -t "=$session" 2>/dev/null; then
   if [ -z "$CREATED" ] ||
     [ "$(tmux display-message -p -t "$CREATED" '#{pane_dead}' 2>/dev/null || echo 1)" = 1 ]; then
     [ -z "$CREATED" ] || tmux kill-pane -t "$CREATED" 2>/dev/null
-    tmux kill-session -t "=$session" 2>/dev/null
+    tmux kill-session -t "$CREATED_HOME" 2>/dev/null
     tmux display-message -c "$client" "agent-popup: ${label//\#/##} exited straight away"
   fi
   exit 0

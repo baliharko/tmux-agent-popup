@@ -22,6 +22,8 @@ Keys: j/k or down/up move, g/G the ends, l or enter opens, / searches
 (esc back, keeping the filter), n starts a new agent (the agent menu),
 ctrl-x stops the selected agent, h, q, esc or ctrl-c closes.
 """
+import codecs
+from functools import lru_cache
 import os
 import select
 import signal
@@ -55,16 +57,61 @@ def interactive():
         pass
 
 
+# Attribute groups changed by capture-pane's SGR sequences. A row is drawn
+# after a reset, so default attributes need no prefix.
+SGR_OFF = {22: (1, 2), 23: (3,), 24: (4,), 25: (5,), 27: (7,),
+           28: (8,), 29: (9,), 39: (38,), 49: (48,), 55: (53,), 59: (58,)}
+
+
+@lru_cache(maxsize=512)
+def sgr_changes(sequence):
+    fields = sequence[2:-1].split(b";")
+    changes = []
+    i = 0
+    while i < len(fields):
+        field = fields[i]
+        value, _, sub = field.partition(b":")
+        code = int(value or b"0")
+        i += 1
+        if code == 0:
+            changes.append((0, None))
+        elif code in SGR_OFF:
+            changes.extend((key, None) for key in SGR_OFF[code])
+        elif code in (38, 48, 58):
+            # In semicolon form the palette index or RGB components are
+            # parameters of this colour, including literal zeroes.
+            if not sub and i < len(fields):
+                count = {b"5": 2, b"2": 4}.get(fields[i], 0)
+                field = b";".join([field, *fields[i:i + count]])
+                i += count
+            changes.append((code, field))
+        elif code == 4 and sub == b"0":
+            changes.append((4, None))
+        else:
+            if 30 <= code <= 37 or 90 <= code <= 97:
+                key = 38
+            elif 40 <= code <= 47 or 100 <= code <= 107:
+                key = 48
+            else:
+                key = {21: 4, 6: 5}.get(code, code)
+            changes.append((key, field))
+    return changes
+
+
 def rows_with_colours(lines):
-    """Each captured row as one that draws on its own: tmux writes a colour
-    only where it changes, so a row gets the codes still in force from the
-    rows above it."""
-    out, codes = [], b""
+    """Prefix each row with the effective attributes carried from above."""
+    out, active = [], {}
     for line in lines:
-        out.append(codes + line)
-        for m in st.SGR.finditer(line):
-            seq = m.group(0)
-            codes = b"" if seq in (b"\033[m", b"\033[0m") else codes + seq
+        prefix = b"\033[" + b";".join(active.values()) + b"m" if active else b""
+        out.append(prefix + line)
+        for match in st.SGR.finditer(line):
+            for key, value in sgr_changes(match.group()):
+                if key == 0:
+                    active.clear()
+                elif value is None:
+                    active.pop(key, None)
+                else:
+                    active[key] = value
     return out
 
 
@@ -88,6 +135,7 @@ class Picker:
         self.opts = {}
         self.sel_key = None     # (kind, name) of the selected agent
         self.query = None       # None: moving; a string: searching
+        self.search_decoder = codecs.getincrementaldecoder("utf-8")(errors="ignore")
         self.filter = ""        # a search kept after esc
         self.drawn = {}         # preview row -> bytes on screen
         self.preview_key = None
@@ -147,31 +195,45 @@ class Picker:
                 f"set-option -p -t {pane} pane-border-format "
                 + quote("#{?@agent_popup_title,#{@agent_popup_title},#{pane_title}}")]
 
-    def send_home_cmds(self, pane):
-        """Commands that put a shown agent back in its session, at its present
-        size, and close its placeholder (floating.sh's float_hide), or none
-        if it isn't shown. Returns commands, the return pane and whether this
-        agent has splits."""
-        r = self.c.run(f"display-message -p -t {pane} "
-                       "'#{@agent_popup_home}\t#{@agent_popup_return}\t#{pane_width}\t#{pane_height}\t#{?@agent_popup_tree,1,0}'")
-        home, back, pw, ph, group = (r.text.split("\t") + [""] * 5)[:5]
+    def checked(self, command):
+        response = self.c.run(command)
+        if response.error:
+            raise RuntimeError(f"tmux command failed: {command}: {response.text}")
+        return response
+
+    def send_home(self, pane):
+        """Return a shown agent before replacing its popup or stopping it."""
+        r = self.checked(f"display-message -p -t {pane} "
+                         "'#{@agent_popup_home}\t#{@agent_popup_return}\t#{pane_width}\t#{pane_height}"
+                         "\t#{?@agent_popup_tree,1,0}\t#{window_id}'")
+        home, back, pw, ph, group, window = r.text.split("\t")
         grouped = group == "1"
-        if r.error or not home:
-            return [], "", grouped
+        if not home:
+            return back, grouped
         target = quote("=" + home + ":")
-        unset = [f"set-option -pu -t {pane} @agent_popup_home",
-                 f"set-option -pu -t {pane} @agent_popup_return",
-                 f"set-option -pu -t {pane} @agent_popup_title"]
-        r = self.c.run(f"display-message -p -t {target} '#{{pane_id}}'")
-        placeholder = r.text.strip()
-        if r.error or not placeholder.startswith("%"):
-            # Its session is gone: it stays where it is, an ordinary pane.
-            return unset, back, grouped
-        if grouped:
-            subprocess.run([os.path.join(SCRIPTS, "popup-layout"), "stash", pane], check=True)
-        return [f"resize-window -t {target} -x {pw} -y {ph}",
-                f"swap-pane -d -s {pane} -t {placeholder}",
-                f"kill-pane -t {placeholder}"] + unset, back, grouped
+        if not self.c.run(f"has-session -t {target}").error:
+            r = self.checked(f"list-panes -s -t {target} "
+                             f"-f '#{{==:#{{@agent_popup_placeholder_for}},{pane}}}' -F '#{{pane_id}}'")
+            placeholder = r.text.strip()
+            if not (placeholder.startswith("%") and placeholder[1:].isdigit()):
+                raise RuntimeError(f"Missing or ambiguous placeholder for {pane} in {home}")
+            if grouped:
+                subprocess.run([os.path.join(SCRIPTS, "popup-layout"), "stash", pane], check=True)
+            # tmux stops a command group at its first error. Keep the swap
+            # and disposal together, and check ownership at execution time.
+            owner = f"#{{==:#{{@agent_popup_placeholder_for}},{pane}}}"
+            at_home = f"#{{!=:#{{window_id}},{window}}}"
+            commands = (f"resize-window -t {placeholder} -x {pw} -y {ph} ; "
+                        f"swap-pane -d -s {pane} -t {placeholder} ; kill-pane -t {placeholder}")
+            result = subprocess.run(["tmux", "if-shell", "-F", "-t", placeholder,
+                                     f"#{{&&:{owner},{at_home}}}", commands,
+                                     "display-message -p stale-placeholder"],
+                                    capture_output=True, check=True)
+            if result.stdout.strip():
+                raise RuntimeError(f"Placeholder for {pane} moved before the swap")
+        for option in ("home", "return", "title"):
+            self.checked(f"set-option -pu -t {pane} @agent_popup_{option}")
+        return back, grouped
 
     def setup(self):
         """Where the picker was opened, and its place: where a shown agent
@@ -185,8 +247,7 @@ class Picker:
         r = self.c.run(f"list-panes -t {self.window} -f '#{{@agent_popup_home}}' -F '#{{pane_id}}'")
         cmds = []
         for pane in r.text.split():
-            more, back, _ = self.send_home_cmds(pane)
-            cmds += more
+            back, _ = self.send_home(pane)
             self.shown_before = pane
             if back.startswith("%"):
                 self.origin = back
@@ -234,7 +295,8 @@ class Picker:
                 time.sleep(3)
                 continue
             with self.lock:
-                changed = ([a.key for a in hand] != [a.key for a in self.hand]
+                changed = ([a.process_identity for a in hand] !=
+                           [a.process_identity for a in self.hand]
                            or claude != self.claude)
                 self.hand, self.claude = hand, claude
             if changed:
@@ -379,9 +441,7 @@ class Picker:
             return
         # Shown in another window: home first, as floating.sh does. And the
         # window as it is now: it may have been resized since the picker opened.
-        home_cmds, _, grouped = self.send_home_cmds(a.pane)
-        if home_cmds:
-            self.c.send(*home_cmds)[-1].wait()
+        _, grouped = self.send_home(a.pane)
         self.measure()
         w, h, x, y = self.geometry
         target = quote("=" + a.name + ":")
@@ -412,20 +472,25 @@ class Picker:
         """ctrl-x: a session goes entirely, and each of its panes' process
         groups gets a SIGTERM; an agent started by hand, its own process."""
         if a.kind == "pane":
-            try:
-                os.kill(int(a.pid), signal.SIGTERM)
-            except (OSError, ValueError):
-                pass
-            time.sleep(0.3)  # let it exit before the list is loaded again
+            # The pane can outlive several agents between scans. Verify the
+            # displayed process against the current pane, tty and start time.
+            agents, _ = st.discover(self.run_cmds)
+            hand = [item for item in agents if item.kind == "pane"]
+            if any(item.process_identity == a.process_identity for item in hand):
+                try:
+                    os.kill(int(a.pid), signal.SIGTERM)
+                except (OSError, ValueError):
+                    pass
+                time.sleep(0.3)
+                agents, _ = st.discover(self.run_cmds)
+                hand = [item for item in agents if item.kind == "pane"]
             with self.lock:
-                self.hand = [h for h in self.hand if h.key != a.key]
+                self.hand = hand
             self.load()
             return
         # Shown somewhere, its session holds only its placeholder: home
         # first, so it goes with the session.
-        home_cmds, _, _ = self.send_home_cmds(a.pane)
-        if home_cmds:
-            self.c.send(*home_cmds)[-1].wait()
+        self.send_home(a.pane)
         r = self.c.run(f"list-panes -s -t {quote('=' + a.name)} -F '#{{pane_pid}}'")
         self.c.run(f"kill-session -t {quote('=' + a.name)}")
         for pid in r.text.split():
@@ -470,6 +535,10 @@ class Picker:
         if k == b"\x03":
             return "close"  # ctrl-c, in either mode
         if self.query is not None:
+            if len(k) == 1 and k >= b" " and k != b"\x7f":
+                self.query += self.search_decoder.decode(k)
+                return None
+            self.search_decoder.reset()
             if k == b"\033":
                 # Back to moving, keeping the filter.
                 self.filter, self.query = self.query, None
@@ -483,8 +552,6 @@ class Picker:
                 self.move(1)
             elif k == b"\x18" and current:
                 self.stop(current)
-            elif len(k) == 1 and k >= b" ":
-                self.query += k.decode(errors="ignore")
             return None
         if k in (b"j", b"\033[B", b"\033OB", b"\t"):
             self.move(1)

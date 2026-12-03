@@ -89,7 +89,7 @@ class Runner:
 
 class Agent:
     __slots__ = ("kind", "name", "pane", "agent", "label", "path", "used", "note",
-                 "bell", "tty", "pid", "state")
+                 "bell", "tty", "pid", "started", "state")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -98,6 +98,10 @@ class Agent:
     @property
     def key(self):
         return (self.kind, self.name)
+
+    @property
+    def process_identity(self):
+        return self.key, self.tty, self.agent, self.pid, self.started
 
 
 def options(lines):
@@ -166,29 +170,31 @@ def hand_started(by_pane, opts):
         return []
     ttys = ",".join(t.replace("/dev/", "") for t in ordinary)
     try:
-        ps = subprocess.run(["ps", "-t", ttys, "-ww", "-o", "tty=,pid=,args="],
-                            capture_output=True, text=True, timeout=2).stdout
+        ps = subprocess.run(["ps", "-t", ttys, "-ww", "-o", "tty=,pid=,lstart=,args="],
+                            capture_output=True, text=True, errors="replace", timeout=2,
+                            env={**os.environ, "LC_ALL": "C"}).stdout
     except (OSError, subprocess.SubprocessError):
         return []
     known = set(configured(opts))
     found, out = set(), []
     for line in ps.splitlines():
         parts = line.split()
-        if len(parts) < 3:
+        # lstart is a five-word ctime timestamp in the C locale.
+        if len(parts) < 8:
             continue
         tty = "/dev/" + parts[0] if not parts[0].startswith("/dev/") else parts[0]
         if tty not in ordinary or tty in found:
             continue
-        exe = os.path.basename(parts[2])
+        exe = os.path.basename(parts[7])
         if INTERPRETERS.match(exe):
-            exe = next((os.path.basename(a) for a in parts[3:] if not a.startswith("-")), exe)
+            exe = next((os.path.basename(a) for a in parts[8:] if not a.startswith("-")), exe)
         if exe not in known:
             continue
         found.add(tty)
         p = ordinary[tty]
         out.append(Agent(kind="pane", name=p["pane"], pane=p["pane"], agent=exe,
                          label=label_of(exe, "", "", opts), path=p["path"], used=0,
-                         bell=p["bell"], tty=tty, pid=parts[1],
+                         bell=p["bell"], tty=tty, pid=parts[1], started=" ".join(parts[2:7]),
                          note=f"pane {p['session']}:{p['place']}"))
     return out
 

@@ -10,6 +10,7 @@ unset TMUX # never touch the tmux server this is run from
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PYTHON="${PYTHON:-python3}"
+"$PYTHON" "$ROOT/tests/picker_regressions.py" || exit 1
 "$PYTHON" -c 'import pyte' 2>/dev/null || {
   echo "tests need pyte: $PYTHON -m pip install pyte" >&2
   exit 2
@@ -1022,6 +1023,9 @@ wait_for nothing_shown
 open_picker
 press '/'
 check '/ starts a search' screen_has 'search: '
+press '\xc3\xa9'
+check 'search accepts UTF-8 input' screen_has 'search: é'
+press '\x7f'
 press 'Copilot'
 check '... which filters' rows_are 1
 press '\x1b'
@@ -1254,6 +1258,73 @@ press2 'q'
 wait_for no_picker
 press2 '\x02a'
 check 'the quick terminal reopens the original pane' client_pane_is "$original_pane"
+
+# Hold two independent windows' launches just before new-session so both
+# have chosen the same free name before either can claim it.
+race_dir="$TMP/race"
+mkdir "$race_dir"
+cat > "$race_dir/tmux" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = new-session ]; then
+  touch "$RACE_DIR/$LAUNCH"
+  for ((i=0; i<200; i++)); do
+    [ -e "$RACE_DIR/one" ] && [ -e "$RACE_DIR/two" ] && break
+    sleep 0.02
+  done
+fi
+exec "$REAL_TMUX" "$@"
+SH
+chmod +x "$race_dir/tmux"
+race_launch() {
+  local pane
+  pane="$(t new-window -d -P -F '#{pane_id}' -c "$race_dir" -t main:)"
+  REAL_TMUX="$(command -v tmux)" PATH="$race_dir:$PATH" RACE_DIR="$race_dir" LAUNCH="$1" \
+    TMUX="$SOCKET,$(t display-message -p '#{pid}'),0" \
+    "$PLUGIN/scripts/open-agent" --new codex '' "$pane"
+}
+race_launch one & first=$!
+race_launch two & second=$!
+wait "$first" "$second"
+check 'concurrent launches retain both agent homes' test "$(t list-sessions \
+  -F '#{session_name}' | grep -c '^agent-codex-race-')" = 2
+
+# Fail the swap after the real placeholder has been looked up.
+TMUX="$SOCKET,$(t display-message -p '#{pid}'),0" "$PYTHON" - "$ROOT/scripts" "$SOCKET" <<'PY' || fail 'failed swap preserves agent and placeholder'
+import os
+import sys
+sys.path.insert(0, sys.argv[1])
+from agents import Picker
+from tmuxcm import Control
+
+picker = Picker.__new__(Picker)
+connection = Control(["-S", sys.argv[2]], "main", env={k: v for k, v in os.environ.items() if k != "TMUX"})
+picker.c = connection
+try:
+    connection.ready.wait()
+    pane = picker.checked("list-panes -a -f '#{m:agent-codex-race-*,#{@agent_popup_home}}' "
+                          "-F '#{pane_id}'").text.splitlines()[0]
+    from unittest.mock import patch
+    import subprocess
+    run = subprocess.run
+    def fail_swap(args, **kwargs):
+        args = [arg.replace("swap-pane -d -s " + pane + " ", "swap-pane -d -s %99999999 ")
+                for arg in args]
+        return run(args, **kwargs)
+    def snapshot():
+        return picker.checked("list-panes -a -F '#{pane_id} #{window_id} "
+                              "#{@agent_popup_home} #{@agent_popup_placeholder_for}'").text
+    before = snapshot()
+    try:
+        with patch("agents.subprocess.run", side_effect=fail_swap):
+            picker.send_home(pane)
+    except subprocess.CalledProcessError as error:
+        assert b"99999999" in error.stderr, error.stderr
+    else:
+        raise AssertionError("picker accepted a failed swap")
+    assert snapshot() == before
+finally:
+    connection.close()
+PY
 
 echo
 if [ "$failures" -gt 0 ]; then
